@@ -48,7 +48,7 @@ const DefaultVariable kDefaultVariables[] = {
     {"pcsx_rearmed_spu_reverb", "enabled"},
     {"pcsx_rearmed_spu_interpolation", "gaussian"},
     {"pcsx_rearmed_drc", "enabled"},
-    {"pcsx_rearmed_cd_turbo", "enabled"},
+    {"pcsx_rearmed_cd_turbo", "disabled"},
     {"pcsx_rearmed_cd_readahead", "64"},
     {"pcsx_rearmed_psxclock", "auto"},
     {"pcsx_rearmed_analog_combo", "disabled"},
