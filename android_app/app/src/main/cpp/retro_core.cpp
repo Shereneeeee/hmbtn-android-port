@@ -215,7 +215,6 @@ bool Core::export_memcard_file(const std::string& path) {
         out.write(static_cast<const char*>(mem), static_cast<std::streamsize>(sz));
         return out.good();
     }
-    // Fallback to saved .srm/.mcd on disk
     const char* candidates[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
     for (const char* rel : candidates) {
         std::ifstream in(save_dir_ + rel, std::ios::binary);
@@ -291,7 +290,6 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
                 cur.read(reinterpret_cast<char*>(mc.data()), 131072);
             }
         }
-        // Format Block 0 header if blank
         if (mc[0] != 'M' || mc[1] != 'C') {
             std::memset(mc.data(), 0x00, 0x2000u);
             mc[0] = 'M'; mc[1] = 'C'; mc[0x7F] = 0x0E;
@@ -300,7 +298,6 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
                 mc[d] = 0xA0; mc[d + 8] = 0xFF; mc[d + 9] = 0xFF; mc[d + 0x7F] = 0xA0;
             }
         }
-        // Inject .mcs into Block 1 (directory offset 0x0080, data offset 0x2000)
         std::memcpy(mc.data() + 0x0080u, buf.data(), 128u);
         mc[0x0080u] = 0x51u;
         mc[0x0088u] = 0xFFu;
@@ -349,177 +346,17 @@ bool Core::apply_hmbtn_cheat(int cheat_id, std::string& out_status) {
         }
     };
 
-    // SLUS-01115 (Harvest Moon: Back to Nature) PS1 Main RAM offsets
     if (cheat_id == 1) {
-        // Max Money: 9,999,999 G (0x0098967F at 0x80071A5C)
         write16(0x071A5C, 0x967F);
         write16(0x071A5E, 0x0098);
         out_status = "DEV: GOLD 9.999.999 G AKTIF";
         return true;
     } else if (cheat_id == 2) {
-        // Max Stamina (999 at 0x80071A12) + 0 Fatigue (0x80071A16)
         write16(0x071A12, 0x03E7);
         write16(0x071A16, 0x0000);
         out_status = "DEV: STAMINA PENUH & SEGAR";
         return true;
     } else if (cheat_id == 3) {
-        // Max Lumber (999 at 0x80070D38)
-        write16(0x070D38, 0x03E7);
-        out_status = "DEV: KAYU 999 AKTIF";
-        return true;
-    }
-    out_status = "CHEAT TIDAK DIKENAL";
-    return false;
-}
-
-bool Core::dump_system_ram(const std::string& dest_path) {
-    if (!loaded_) return false;
-    const void* ram = retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
-    const size_t ram_sz = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
-    if (!ram || ram_sz == 0) return false;
-    std::ofstream out(dest_path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) return false;
-    out.write(static_cast<const char*>(ram), static_cast<std::streamsize>(ram_sz));
-    return out.good();
-}
-
-
-bool Core::save_state_file(const std::string& path) {
-    if (!loaded_) return false;
-    const size_t sz = retro_serialize_size();
-    if (sz == 0) return false;
-    std::vector<uint8_t> buf(sz);
-    if (!retro_serialize(buf.data(), sz)) return false;
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) return false;
-    out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-    return out.good();
-}
-
-bool Core::load_state_file(const std::string& path) {
-    if (!loaded_) return false;
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) return false;
-    const std::streamsize len = in.tellg();
-    if (len <= 0) return false;
-    in.seekg(0, std::ios::beg);
-    std::vector<uint8_t> buf(static_cast<size_t>(len));
-    if (!in.read(reinterpret_cast<char*>(buf.data()), len)) return false;
-    return retro_unserialize(buf.data(), buf.size());
-}
-
-bool Core::export_memcard_file(const std::string& path) {
-    if (!loaded_) return false;
-    void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-    if (mem && sz > 0) {
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        if (!out.is_open()) return false;
-        out.write(static_cast<const char*>(mem), static_cast<std::streamsize>(sz));
-        return out.good();
-    }
-    // Fallback to saved .srm/.mcd on disk
-    const char* candidates[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
-    for (const char* rel : candidates) {
-        std::ifstream in(save_dir_ + rel, std::ios::binary);
-        if (in.is_open()) {
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out << in.rdbuf();
-            return out.good();
-        }
-    }
-    return false;
-}
-
-bool Core::import_external_save(const std::string& src_path, std::string& out_status) {
-    if (!loaded_) {
-        out_status = "GAME BELUM SIAP";
-        return false;
-    }
-    std::ifstream in(src_path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        out_status = "GAGAL MEMBACA FILE SAVE";
-        return false;
-    }
-    const std::streamsize len = in.tellg();
-    if (len <= 0) {
-        out_status = "FILE SAVE KOSONG";
-        return false;
-    }
-    in.seekg(0, std::ios::beg);
-    std::vector<uint8_t> buf(static_cast<size_t>(len));
-    if (!in.read(reinterpret_cast<char*>(buf.data()), len)) {
-        out_status = "ERROR BACA DATA SAVE";
-        return false;
-    }
-
-    // 1. Standard PS1 Memory Card image (.mcr / .srm / .sav = 131072 bytes or 131136 GME)
-    if (buf.size() == 131072u || buf.size() == 131136u || buf.size() == 134976u) {
-        const size_t offset = (buf.size() > 131072u) ? (buf.size() - 131072u) : 0u;
-        const uint8_t* mc_data = buf.data() + offset;
-        void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-        const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-        if (mem && sz >= 131072u) {
-            std::memcpy(mem, mc_data, 131072u);
-        }
-        const char* targets[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
-        for (const char* rel : targets) {
-            std::ofstream out(save_dir_ + rel, std::ios::binary | std::ios::trunc);
-            if (out.is_open()) {
-                out.write(reinterpret_cast<const char*>(mc_data), 131072);
-            }
-        }
-        out_status = "MEMORY CARD DIMUAT KE SLOT 1";
-        return true;
-    }
-
-    // 2. Libretro Save State file
-    if (retro_unserialize(buf.data(), buf.size())) {
-        std::ofstream out(save_dir_ + "/quicksave.state", std::ios::binary | std::ios::trunc);
-        if (out.is_open()) {
-            out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-        }
-        out_status = "SAVE STATE BERHASIL DIMUAT";
-        return true;
-    }
-
-    out_status = "FORMAT SAVE TIDAK COCOK";
-    return false;
-}
-
-bool Core::apply_hmbtn_cheat(int cheat_id, std::string& out_status) {
-    if (!loaded_) {
-        out_status = "CORE BELUM AKTIF";
-        return false;
-    }
-    auto* ram = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
-    const size_t ram_sz = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
-    if (!ram || ram_sz < 0x100000u) {
-        out_status = "RAM PS1 TIDAK TERSEDIA";
-        return false;
-    }
-    auto write16 = [&](size_t off, uint16_t val) {
-        if (off + 1 < ram_sz) {
-            ram[off] = static_cast<uint8_t>(val & 0xFFu);
-            ram[off + 1] = static_cast<uint8_t>((val >> 8) & 0xFFu);
-        }
-    };
-
-    // SLUS-01115 (Harvest Moon: Back to Nature) PS1 Main RAM offsets
-    if (cheat_id == 1) {
-        // Max Money: 9,999,999 G (0x0098967F at 0x80071A5C)
-        write16(0x071A5C, 0x967F);
-        write16(0x071A5E, 0x0098);
-        out_status = "DEV: GOLD 9.999.999 G AKTIF";
-        return true;
-    } else if (cheat_id == 2) {
-        // Max Stamina (999 at 0x80071A12) + 0 Fatigue (0x80071A16)
-        write16(0x071A12, 0x03E7);
-        write16(0x071A16, 0x0000);
-        out_status = "DEV: STAMINA PENUH & SEGAR";
-        return true;
-    } else if (cheat_id == 3) {
-        // Max Lumber (999 at 0x80070D38)
         write16(0x070D38, 0x03E7);
         out_status = "DEV: KAYU 999 AKTIF";
         return true;
