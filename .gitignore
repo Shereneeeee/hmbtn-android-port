@@ -1,0 +1,26 @@
+# Raw disc images & extracted assets
+*.iso
+*.bin
+*.BIN
+!android_app/app/src/main/assets/disc/A_FILE.BIN.part*
+HMBTN-Indonesia.iso
+game.iso
+extracted/
+
+# Reassembled at CI build time from A_FILE.BIN.part*
+android_app/app/src/main/assets/disc/A_FILE.BIN
+
+# Gradle / Android Studio / NDK build outputs
+.gradle/
+android_app/.gradle/
+android_app/build/
+android_app/app/build/
+android_app/app/.cxx/
+android_app/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+.DS_Store
