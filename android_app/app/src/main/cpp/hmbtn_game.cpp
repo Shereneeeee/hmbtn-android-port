@@ -206,6 +206,43 @@ bool GameRuntime::load_core_locked() {
     return true;
 }
 
+uint16_t GameRuntime::compute_auto_continue_mask() {
+    if (auto_continue_frames_ <= 0) return 0xFFFFu;
+    const int f = auto_continue_frames_++;
+    uint16_t mask = 0xFFFFu;
+
+    // Skip boot logos & Press Start screen (frames 150..306)
+    if (f >= 150 && f <= 310) {
+        const int phase = (f - 150) % 32;
+        if (phase < 6) mask &= static_cast<uint16_t>(~ps1::PAD_START);
+    }
+    // Move cursor down once from "New Game" to "Continue" (frames 345..351)
+    else if (f >= 345 && f <= 351) {
+        mask &= static_cast<uint16_t>(~ps1::PAD_DOWN);
+    }
+    // Confirm "Continue" -> open Memory Card screen (frames 365..371)
+    else if (f >= 365 && f <= 371) {
+        mask &= static_cast<uint16_t>(~ps1::PAD_CROSS);
+    }
+    // Select Diary Slot 1 after Memory Card check finishes (frames 475..481)
+    else if (f >= 475 && f <= 481) {
+        mask &= static_cast<uint16_t>(~ps1::PAD_CROSS);
+    }
+    // Confirm "Yes" to load the diary directly into gameplay (frames 520..526)
+    else if (f >= 520 && f <= 526) {
+        mask &= static_cast<uint16_t>(~ps1::PAD_CROSS);
+    }
+    // Secondary confirmation pulse if needed (frames 565..571)
+    else if (f >= 565 && f <= 571) {
+        mask &= static_cast<uint16_t>(~ps1::PAD_CROSS);
+    }
+    else if (f >= 610) {
+        auto_continue_frames_ = 0;
+        touch_.set_toast("SAVE GAME BERHASIL DIMUAT!", 2.5);
+    }
+    return mask;
+}
+
 void GameRuntime::tick() {
     if (paused_.load(std::memory_order_acquire)) return;
     const LoadState current = state_.load(std::memory_order_acquire);
@@ -226,11 +263,18 @@ void GameRuntime::tick() {
     }
     if (!import_path.empty()) {
         std::string msg;
-        core_.import_external_save(import_path, msg);
-        touch_.set_toast(msg, 3.2);
+        bool needs_auto = false;
+        if (core_.import_external_save(import_path, msg, needs_auto) && needs_auto) {
+            auto_continue_frames_ = 1;
+            touch_.set_toast(msg, 4.5);
+        } else {
+            auto_continue_frames_ = 0;
+            touch_.set_toast(msg, 3.2);
+        }
     }
 
-    pad_.set_touch_mask(touch_.pad_mask());
+    const uint16_t auto_mask = compute_auto_continue_mask();
+    pad_.set_touch_mask(touch_.pad_mask() & auto_mask);
     pad_.set_analog_left(touch_.analog_x(), touch_.analog_y());
     core_.run();
     if (core_.frame().data) has_frame_ = true;

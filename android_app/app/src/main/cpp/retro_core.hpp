@@ -41,11 +41,13 @@ public:
               const std::string& save_dir);
     void run();
     void unload();
+    bool reset_core();
 
     bool save_state_file(const std::string& path);
     bool load_state_file(const std::string& path);
     bool export_memcard_file(const std::string& path);
-    bool import_external_save(const std::string& src_path, std::string& out_status);
+    bool import_external_save(const std::string& src_path, std::string& out_status,
+                              bool& out_needs_auto_continue);
     bool apply_hmbtn_cheat(int cheat_id, std::string& out_status);
     bool dump_system_ram(const std::string& dest_path);
 

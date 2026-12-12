@@ -39,6 +39,7 @@ public:
     [[nodiscard]] std::string error() const;
     [[nodiscard]] bool has_frame() const { return has_frame_; }
     [[nodiscard]] bool is_started() const { return started_; }
+    [[nodiscard]] bool is_auto_continuing() const { return auto_continue_frames_ > 0; }
     void set_paused(bool paused);
 
     void queue_import_save(const std::string& temp_path);
@@ -58,6 +59,7 @@ private:
     void worker_main(AAssetManager* mgr, std::string internal_dir);
     void set_error(const std::string& message);
     bool load_core_locked();
+    uint16_t compute_auto_continue_mask();
 
     static int16_t input_trampoline(void* user, unsigned port, unsigned device,
                         unsigned index, unsigned id);
@@ -82,6 +84,7 @@ private:
     std::string system_dir_;
     std::string save_dir_;
     std::string pending_import_path_;
+    int auto_continue_frames_ = 0;
     bool started_ = false;
 };
 

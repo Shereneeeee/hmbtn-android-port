@@ -98,7 +98,6 @@ private:
     std::vector<HudActionRect> active_hud_items_;
     float aspect_ = 16.0f / 9.0f;
 
-    // Virtual Left Analog Stick state
     int analog_pointer_id_ = -1;
     float analog_home_cx_ = 0.125f;
     float analog_home_cy_ = 0.745f;
@@ -111,8 +110,8 @@ private:
     uint8_t analog_y_ = 0x80u;
     uint16_t analog_dpad_bits_ = 0u;
 
-    // Save/Load & Developer Mode HUD state
     bool save_panel_open_ = false;
+    OverlayAction pending_confirm_action_ = OverlayAction::None;
     bool dev_mode_ = false;
     int watermark_tap_count_ = 0;
     double watermark_first_tap_ = 0.0;

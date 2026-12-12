@@ -92,6 +92,7 @@ const Glyph kGlyphs[] = {
     {'9', {0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110}},
     {'.', {0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100}},
     {':', {0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000}},
+    {'!', {0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100}},
     {'-', {0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000}},
     {'+', {0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000}},
     {'/', {0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000}},
@@ -246,6 +247,22 @@ bool TouchOverlay::hit_test_box(float cx, float cy, float rx, float ry,
 }
 
 bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
+    // Modal Warning Confirmation Dialog before loading a save file
+    if (pending_confirm_action_ != OverlayAction::None) {
+        if (hit_test_box(0.39f, 0.56f, 0.12f, 0.038f, norm_x, norm_y)) {
+            pending_confirm_action_ = OverlayAction::None;
+            set_toast("LOAD SAVE DIBATALKAN");
+            return true;
+        }
+        if (hit_test_box(0.61f, 0.56f, 0.12f, 0.038f, norm_x, norm_y)) {
+            pending_action_ = pending_confirm_action_;
+            pending_confirm_action_ = OverlayAction::None;
+            return true;
+        }
+        // Absorb all touches while warning modal is active
+        return true;
+    }
+
     // Secret 5x tap gesture on bottom-right "ØneShøt port" watermark unlocks/hides Developer Mode
     if (norm_x >= 0.78f && norm_y >= 0.88f) {
         const double now = mono_seconds();
@@ -297,10 +314,14 @@ bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
                     set_toast("DEV MODE DISEMBUNYIKAN");
                     return true;
                 }
-                pending_action_ = item.action;
                 if (item.action == OverlayAction::QuickLoad ||
-                    item.action == OverlayAction::ImportSaveFile ||
-                    item.action == OverlayAction::ExportSaveFiles) {
+                    item.action == OverlayAction::ImportSaveFile) {
+                    save_panel_open_ = false;
+                    pending_confirm_action_ = item.action;
+                    return true;
+                }
+                pending_action_ = item.action;
+                if (item.action == OverlayAction::ExportSaveFiles) {
                     save_panel_open_ = false;
                 }
                 return true;
@@ -432,7 +453,6 @@ void TouchOverlay::add_triangle(float x0, float y0, float x1, float y1, float x2
     add_vertex(x2, y2, r, g, b, a);
 }
 
-// True oriented thick line segment using 4 rotated corners (fixes diagonal squares)
 void TouchOverlay::add_line(float x0, float y0, float x1, float y1, float thickness,
                             float r, float g, float b, float a) {
     const float dx = x1 - x0;
@@ -819,6 +839,36 @@ void TouchOverlay::draw_hud_and_panels(int surface_w, int surface_h) {
             add_text(ix + 1.0f, iy + 1.0f, item_pix, item.label, 0.08f, 0.04f, 0.01f, 0.90f);
             add_text(ix, iy, item_pix, item.label, 1.00f, 0.95f, 0.78f, 1.0f);
         }
+    }
+
+    // Warning Modal before loading save file
+    if (pending_confirm_action_ != OverlayAction::None) {
+        add_quad(0.0f, 0.0f, fw, fh, 0.0f, 0.0f, 0.0f, 0.62f);
+        const float mx0 = fw * 0.23f;
+        const float mx1 = fw * 0.77f;
+        const float my0 = fh * 0.26f;
+        const float my1 = fh * 0.65f;
+        add_wood_plaque(mx0, my0, mx1, my1, border_t * 1.4f, false, 0.98f);
+
+        const float title_pix = std::clamp(fh * 0.0065f, 2.2f, 5.8f);
+        const float body_pix  = std::clamp(fh * 0.0052f, 1.8f, 4.8f);
+        add_text(fw * 0.50f, fh * 0.325f, title_pix, "PERINGATAN LOAD SAVE!", 1.00f, 0.45f, 0.32f, 1.0f);
+        add_text(fw * 0.50f, fh * 0.395f, body_pix,  "PROGRES SAAT INI YANG BELUM", 1.00f, 0.95f, 0.80f, 1.0f);
+        add_text(fw * 0.50f, fh * 0.440f, body_pix,  "DISIMPAN AKAN TERTIMPA DAN", 1.00f, 0.95f, 0.80f, 1.0f);
+        add_text(fw * 0.50f, fh * 0.485f, body_pix,  "LANGSUNG MASUK KE SAVE GAME.", 1.00f, 0.95f, 0.80f, 1.0f);
+
+        // Cancel button (left) & Confirm button (right)
+        const float btn_y = fh * 0.56f;
+        const float btn_rx = fh * 0.12f;
+        const float btn_ry = fh * 0.038f;
+        const float cx_cancel = fw * 0.39f;
+        const float cx_ok     = fw * 0.61f;
+
+        add_wood_plaque(cx_cancel - btn_rx, btn_y - btn_ry, cx_cancel + btn_rx, btn_y + btn_ry, border_t, false, 0.98f);
+        add_text(cx_cancel, btn_y, body_pix, "BATAL", 1.00f, 0.55f, 0.50f, 1.0f);
+
+        add_wood_plaque(cx_ok - btn_rx, btn_y - btn_ry, cx_ok + btn_rx, btn_y + btn_ry, border_t, true, 0.98f);
+        add_text(cx_ok, btn_y, body_pix, "LANJUTKAN", 0.55f, 1.00f, 0.58f, 1.0f);
     }
 
     // Toast Banner Notification

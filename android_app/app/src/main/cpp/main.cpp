@@ -532,7 +532,11 @@ void android_main(android_app* state) {
             const double interval = 1.0 / fps;
             if (now >= eng->next_frame) {
                 eng->game.tick();
-                if (eng->speed_2x) {
+                if (eng->game.is_auto_continuing()) {
+                    eng->game.tick();
+                    eng->game.tick();
+                    eng->game.tick();
+                } else if (eng->speed_2x) {
                     eng->game.tick();
                 }
                 eng->next_frame += interval;

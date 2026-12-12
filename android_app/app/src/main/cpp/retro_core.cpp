@@ -181,6 +181,12 @@ bool Core::load(const std::string& rom_path, const std::string& system_dir,
 }
 
 
+bool Core::reset_core() {
+    if (!loaded_) return false;
+    retro_reset();
+    return true;
+}
+
 bool Core::save_state_file(const std::string& path) {
     if (!loaded_) return false;
     const size_t sz = retro_serialize_size();
@@ -227,7 +233,9 @@ bool Core::export_memcard_file(const std::string& path) {
     return false;
 }
 
-bool Core::import_external_save(const std::string& src_path, std::string& out_status) {
+bool Core::import_external_save(const std::string& src_path, std::string& out_status,
+                                bool& out_needs_auto_continue) {
+    out_needs_auto_continue = false;
     if (src_path.rfind("ERR:", 0) == 0) {
         out_status = src_path.substr(4);
         return false;
@@ -253,12 +261,7 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
         return false;
     }
 
-    auto write_memcard_all = [&](const uint8_t* mc_128k) {
-        void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-        const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-        if (mem && sz >= 131072u) {
-            std::memcpy(mem, mc_128k, 131072u);
-        }
+    auto apply_memcard_and_reboot = [&](const uint8_t* mc_128k) {
         const char* targets[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
         for (const char* rel : targets) {
             std::ofstream out(save_dir_ + rel, std::ios::binary | std::ios::trunc);
@@ -266,59 +269,79 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
                 out.write(reinterpret_cast<const char*>(mc_128k), 131072);
             }
         }
+        void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+        const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        if (mem && sz >= 131072u) {
+            std::memcpy(mem, mc_128k, 131072u);
+        }
+        retro_reset();
+        mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+        if (mem && sz >= 131072u) {
+            std::memcpy(mem, mc_128k, 131072u);
+        }
+    };
+
+    auto inject_single_block_to_mc = [&](const uint8_t* dir_128, const uint8_t* block_8k) {
+        std::vector<uint8_t> mc(131072u, 0x00u);
+        std::memset(mc.data(), 0x00, 0x2000u);
+        mc[0] = 'M'; mc[1] = 'C'; mc[0x7F] = 0x0E;
+        for (int b = 1; b <= 15; ++b) {
+            size_t d = static_cast<size_t>(b) * 0x80u;
+            mc[d] = 0xA0; mc[d + 8] = 0xFF; mc[d + 9] = 0xFF; mc[d + 0x7F] = 0xA0;
+        }
+        if (dir_128) {
+            std::memcpy(mc.data() + 0x0080u, dir_128, 128u);
+        } else {
+            const char* prod = "BASLUS-0111500";
+            std::memcpy(mc.data() + 0x008Au, prod, std::strlen(prod));
+        }
+        mc[0x0080u] = 0x51u;
+        mc[0x0084u] = 0x00u; mc[0x0085u] = 0x20u; mc[0x0086u] = 0x00u; mc[0x0087u] = 0x00u;
+        mc[0x0088u] = 0xFFu; mc[0x0089u] = 0xFFu;
+        uint8_t xsum = 0;
+        for (size_t i = 0; i < 0x7Fu; ++i) xsum ^= mc[0x0080u + i];
+        mc[0x00FFu] = xsum;
+        std::memcpy(mc.data() + 0x2000u, block_8k, 8192u);
+        apply_memcard_and_reboot(mc.data());
     };
 
     // 1. Full PS1 Memory Card image (.mcr / .srm / .mcd / .sav / .gme / .vmp)
     if (buf.size() >= 131072u && buf.size() <= 140000u) {
         const size_t offset = buf.size() - 131072u;
-        write_memcard_all(buf.data() + offset);
-        out_status = "MEMORY CARD DIMUAT! PILIH CONTINUE";
+        apply_memcard_and_reboot(buf.data() + offset);
+        out_needs_auto_continue = true;
+        out_status = "OTOMATIS MASUK KE SAVE GAME...";
         return true;
     }
 
-    // 2. Single-block PS1 Save file (.mcs = 8320 bytes: 128-byte dir header + 8192-byte SC block)
-    if (buf.size() >= 8320u && buf.size() <= 8448u &&
+    // 2. Single-block PS1 Save (.mcs = 8320B, .psv, or raw 8192B SC block)
+    if (buf.size() >= 8320u && buf.size() <= 9216u &&
         buf[128] == 'S' && buf[129] == 'C') {
-        std::vector<uint8_t> mc(131072u, 0x00u);
-        void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-        const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-        if (mem && sz >= 131072u) {
-            std::memcpy(mc.data(), mem, 131072u);
-        } else {
-            std::ifstream cur(save_dir_ + "/HMBTN-Indonesia.srm", std::ios::binary);
-            if (cur.is_open()) {
-                cur.read(reinterpret_cast<char*>(mc.data()), 131072);
-            }
-        }
-        if (mc[0] != 'M' || mc[1] != 'C') {
-            std::memset(mc.data(), 0x00, 0x2000u);
-            mc[0] = 'M'; mc[1] = 'C'; mc[0x7F] = 0x0E;
-            for (int b = 1; b <= 15; ++b) {
-                size_t d = static_cast<size_t>(b) * 0x80u;
-                mc[d] = 0xA0; mc[d + 8] = 0xFF; mc[d + 9] = 0xFF; mc[d + 0x7F] = 0xA0;
-            }
-        }
-        std::memcpy(mc.data() + 0x0080u, buf.data(), 128u);
-        mc[0x0080u] = 0x51u;
-        mc[0x0088u] = 0xFFu;
-        mc[0x0089u] = 0xFFu;
-        uint8_t xsum = 0;
-        for (size_t i = 0; i < 0x7Fu; ++i) xsum ^= mc[0x0080u + i];
-        mc[0x00FFu] = xsum;
-        std::memcpy(mc.data() + 0x2000u, buf.data() + 128u, 8192u);
-
-        write_memcard_all(mc.data());
-        out_status = "SAVE .MCS DIMUAT KE SLOT 1!";
+        inject_single_block_to_mc(buf.data(), buf.data() + 128u);
+        out_needs_auto_continue = true;
+        out_status = "OTOMATIS MASUK KE SAVE GAME...";
         return true;
     }
+    if (buf.size() >= 8192u && buf.size() <= 16384u) {
+        for (size_t off = 0; off + 8192u <= buf.size(); ++off) {
+            if (buf[off] == 'S' && buf[off + 1] == 'C') {
+                const uint8_t* dir = (off >= 128u) ? (buf.data() + off - 128u) : nullptr;
+                inject_single_block_to_mc(dir, buf.data() + off);
+                out_needs_auto_continue = true;
+                out_status = "OTOMATIS MASUK KE SAVE GAME...";
+                return true;
+            }
+        }
+    }
 
-    // 3. Libretro / PCSX-ReARMed Save State file (.state)
+    // 3. Libretro / PCSX-ReARMed Save State file (.state) -> jumps straight in-game
     if (retro_unserialize(buf.data(), buf.size())) {
         std::ofstream out(save_dir_ + "/quicksave.state", std::ios::binary | std::ios::trunc);
         if (out.is_open()) {
             out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
         }
-        out_status = "SAVE STATE BERHASIL DIMUAT";
+        out_needs_auto_continue = false;
+        out_status = "SAVE STATE LANGSUNG DIMUAT!";
         return true;
     }
 
