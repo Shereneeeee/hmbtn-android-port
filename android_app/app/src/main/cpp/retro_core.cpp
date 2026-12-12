@@ -229,6 +229,10 @@ bool Core::export_memcard_file(const std::string& path) {
 }
 
 bool Core::import_external_save(const std::string& src_path, std::string& out_status) {
+    if (src_path.rfind("ERR:", 0) == 0) {
+        out_status = src_path.substr(4);
+        return false;
+    }
     if (!loaded_) {
         out_status = "GAME BELUM SIAP";
         return false;
@@ -250,27 +254,68 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
         return false;
     }
 
-    // 1. Standard PS1 Memory Card image (.mcr / .srm / .sav = 131072 bytes or 131136 GME)
-    if (buf.size() == 131072u || buf.size() == 131136u || buf.size() == 134976u) {
-        const size_t offset = (buf.size() > 131072u) ? (buf.size() - 131072u) : 0u;
-        const uint8_t* mc_data = buf.data() + offset;
+    auto write_memcard_all = [&](const uint8_t* mc_128k) {
         void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
         const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
         if (mem && sz >= 131072u) {
-            std::memcpy(mem, mc_data, 131072u);
+            std::memcpy(mem, mc_128k, 131072u);
         }
         const char* targets[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
         for (const char* rel : targets) {
             std::ofstream out(save_dir_ + rel, std::ios::binary | std::ios::trunc);
             if (out.is_open()) {
-                out.write(reinterpret_cast<const char*>(mc_data), 131072);
+                out.write(reinterpret_cast<const char*>(mc_128k), 131072);
             }
         }
-        out_status = "MEMORY CARD DIMUAT KE SLOT 1";
+    };
+
+    // 1. Full PS1 Memory Card image (.mcr / .srm / .mcd / .sav / .gme / .vmp)
+    if (buf.size() >= 131072u && buf.size() <= 140000u) {
+        const size_t offset = buf.size() - 131072u;
+        write_memcard_all(buf.data() + offset);
+        out_status = "MEMORY CARD DIMUAT! PILIH CONTINUE";
         return true;
     }
 
-    // 2. Libretro Save State file
+    // 2. Single-block PS1 Save file (.mcs = 8320 bytes: 128-byte dir header + 8192-byte SC block)
+    if (buf.size() >= 8320u && buf.size() <= 8448u &&
+        buf[128] == 'S' && buf[129] == 'C') {
+        std::vector<uint8_t> mc(131072u, 0x00u);
+        void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+        const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        if (mem && sz >= 131072u) {
+            std::memcpy(mc.data(), mem, 131072u);
+        } else {
+            std::ifstream cur(save_dir_ + "/HMBTN-Indonesia.srm", std::ios::binary);
+            if (cur.is_open()) {
+                cur.read(reinterpret_cast<char*>(mc.data()), 131072);
+            }
+        }
+        // Format Block 0 header if blank
+        if (mc[0] != 'M' || mc[1] != 'C') {
+            std::memset(mc.data(), 0x00, 0x2000u);
+            mc[0] = 'M'; mc[1] = 'C'; mc[0x7F] = 0x0E;
+            for (int b = 1; b <= 15; ++b) {
+                size_t d = static_cast<size_t>(b) * 0x80u;
+                mc[d] = 0xA0; mc[d + 8] = 0xFF; mc[d + 9] = 0xFF; mc[d + 0x7F] = 0xA0;
+            }
+        }
+        // Inject .mcs into Block 1 (directory offset 0x0080, data offset 0x2000)
+        std::memcpy(mc.data() + 0x0080u, buf.data(), 128u);
+        mc[0x0080u] = 0x51u;
+        mc[0x0088u] = 0xFFu;
+        mc[0x0089u] = 0xFFu;
+        uint8_t xsum = 0;
+        for (size_t i = 0; i < 0x7Fu; ++i) xsum ^= mc[0x0080u + i];
+        mc[0x00FFu] = xsum;
+        std::memcpy(mc.data() + 0x2000u, buf.data() + 128u, 8192u);
+
+        write_memcard_all(mc.data());
+        out_status = "SAVE .MCS DIMUAT KE SLOT 1!";
+        return true;
+    }
+
+    // 3. Libretro / PCSX-ReARMed Save State file (.state)
     if (retro_unserialize(buf.data(), buf.size())) {
         std::ofstream out(save_dir_ + "/quicksave.state", std::ios::binary | std::ios::trunc);
         if (out.is_open()) {
@@ -280,7 +325,9 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
         return true;
     }
 
-    out_status = "FORMAT SAVE TIDAK COCOK";
+    char err_buf[64];
+    std::snprintf(err_buf, sizeof(err_buf), "FORMAT TIDAK COCOK (%zu B)", buf.size());
+    out_status = err_buf;
     return false;
 }
 

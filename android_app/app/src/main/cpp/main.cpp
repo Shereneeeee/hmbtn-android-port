@@ -398,6 +398,24 @@ Java_id_ps1port_hmbtn_MainActivity_nativeOnSaveFilePicked(JNIEnv* env, jobject, 
     }
 }
 
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    JNIEnv* env = nullptr;
+    if (vm && vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env) {
+        jclass cls = env->FindClass("id/ps1port/hmbtn/MainActivity");
+        if (cls) {
+            static const JNINativeMethod kMethods[] = {
+                {"nativeOnSaveFilePicked", "(Ljava/lang/String;)V",
+                 reinterpret_cast<void*>(&Java_id_ps1port_hmbtn_MainActivity_nativeOnSaveFilePicked)}
+            };
+            env->RegisterNatives(cls, kMethods, 1);
+            env->DeleteLocalRef(cls);
+        } else {
+            env->ExceptionClear();
+        }
+    }
+    return JNI_VERSION_1_6;
+}
+
 void android_main(android_app* state) {
     const char* ext_path = (state && state->activity) ? state->activity->externalDataPath : nullptr;
     diag::init_logger(ext_path);

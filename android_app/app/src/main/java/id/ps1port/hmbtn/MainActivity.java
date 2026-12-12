@@ -47,6 +47,10 @@ public class MainActivity extends NativeActivity {
                 act.startActivityForResult(intent, REQ_PICK_SAVE_FILE);
             } catch (Throwable t) {
                 Log.e(TAG, "launchSaveFilePicker failed: " + t.getMessage());
+                try {
+                    act.nativeOnSaveFilePicked("ERR:PICKER GAGAL DIBUKA");
+                } catch (Throwable ignored) {
+                }
             }
         });
     }
@@ -108,18 +112,25 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK_SAVE_FILE || resultCode != Activity.RESULT_OK || data == null) {
+        if (requestCode != REQ_PICK_SAVE_FILE) return;
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+            try {
+                nativeOnSaveFilePicked("ERR:PILIH FILE DIBATALKAN");
+            } catch (Throwable ignored) {
+            }
             return;
         }
         final Uri uri = data.getData();
-        if (uri == null) return;
 
         new Thread(() -> {
             try {
                 File outFile = new File(getCacheDir(), "imported_save_payload.bin");
                 try (InputStream is = getContentResolver().openInputStream(uri);
-                     FileOutputStream fos = new FileOutputStream(outFile)) {
-                    if (is == null) return;
+                     FileOutputStream fos = new FileOutputStream(outFile, false)) {
+                    if (is == null) {
+                        nativeOnSaveFilePicked("ERR:STREAM FILE KOSONG");
+                        return;
+                    }
                     byte[] buf = new byte[8192];
                     int n;
                     while ((n = is.read(buf)) > 0) {
@@ -127,9 +138,14 @@ public class MainActivity extends NativeActivity {
                     }
                     fos.flush();
                 }
+                nativeLogLine("Save URI copied to cache: " + outFile.length() + " bytes");
                 nativeOnSaveFilePicked(outFile.getAbsolutePath());
             } catch (Throwable t) {
                 Log.e(TAG, "Failed importing save URI: " + t.getMessage());
+                try {
+                    nativeOnSaveFilePicked("ERR:GAGAL SALIN FILE SAVE");
+                } catch (Throwable ignored) {
+                }
             }
         }).start();
     }

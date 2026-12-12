@@ -246,34 +246,44 @@ bool TouchOverlay::hit_test_box(float cx, float cy, float rx, float ry,
 }
 
 bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
-    // Top utility bar: SAVE (0.38), LOAD (0.50), DEV (0.62)
+    // Secret 5x tap gesture on bottom-right "ØneShøt port" watermark unlocks/hides Developer Mode
+    if (norm_x >= 0.78f && norm_y >= 0.88f) {
+        const double now = mono_seconds();
+        if (watermark_tap_count_ == 0 || (now - watermark_first_tap_) > 2.5) {
+            watermark_tap_count_ = 1;
+            watermark_first_tap_ = now;
+        } else {
+            watermark_tap_count_++;
+            if (watermark_tap_count_ >= 5) {
+                watermark_tap_count_ = 0;
+                dev_mode_ = !dev_mode_;
+                dev_panel_open_ = dev_mode_;
+                if (dev_mode_) save_panel_open_ = false;
+                set_toast(dev_mode_ ? "SECRET DEV MODE AKTIF" : "DEV MODE DISEMBUNYIKAN");
+            }
+        }
+        return true;
+    }
+
+    // Top utility bar: SAVE & LOAD (DEV plaque only appears when secret dev_mode_ is unlocked)
     constexpr float top_y = 0.052f;
     constexpr float top_rx = 0.068f;
     constexpr float top_ry = 0.032f;
+    const float save_cx = dev_mode_ ? 0.385f : 0.435f;
+    const float load_cx = dev_mode_ ? 0.500f : 0.565f;
 
-    if (hit_test_box(0.385f, top_y, top_rx, top_ry, norm_x, norm_y)) {
+    if (hit_test_box(save_cx, top_y, top_rx, top_ry, norm_x, norm_y)) {
         pending_action_ = OverlayAction::QuickSave;
         return true;
     }
-    if (hit_test_box(0.500f, top_y, top_rx, top_ry, norm_x, norm_y)) {
+    if (hit_test_box(load_cx, top_y, top_rx, top_ry, norm_x, norm_y)) {
         save_panel_open_ = !save_panel_open_;
         if (save_panel_open_) dev_panel_open_ = false;
         return true;
     }
-    if (hit_test_box(0.615f, top_y, top_rx, top_ry, norm_x, norm_y)) {
-        if (!dev_mode_) {
-            dev_mode_ = true;
-            dev_panel_open_ = true;
-            save_panel_open_ = false;
-            set_toast("DEVELOPER MODE AKTIF");
-        } else if (!dev_panel_open_) {
-            dev_panel_open_ = true;
-            save_panel_open_ = false;
-        } else {
-            dev_mode_ = false;
-            dev_panel_open_ = false;
-            set_toast("DEVELOPER MODE NONAKTIF");
-        }
+    if (dev_mode_ && hit_test_box(0.615f, top_y, top_rx, top_ry, norm_x, norm_y)) {
+        dev_panel_open_ = !dev_panel_open_;
+        if (dev_panel_open_) save_panel_open_ = false;
         return true;
     }
 
@@ -281,6 +291,12 @@ bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
     if (save_panel_open_ || dev_panel_open_) {
         for (const auto& item : active_hud_items_) {
             if (hit_test_box(item.cx, item.cy, item.rx, item.ry, norm_x, norm_y)) {
+                if (item.action == OverlayAction::HideDevMode) {
+                    dev_mode_ = false;
+                    dev_panel_open_ = false;
+                    set_toast("DEV MODE DISEMBUNYIKAN");
+                    return true;
+                }
                 pending_action_ = item.action;
                 if (item.action == OverlayAction::QuickLoad ||
                     item.action == OverlayAction::ImportSaveFile ||
@@ -290,8 +306,7 @@ bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
                 return true;
             }
         }
-        // Close drawer if tapping inside panel backdrop
-        if (hit_test_box(0.50f, 0.34f, 0.32f, 0.22f, norm_x, norm_y)) {
+        if (hit_test_box(0.50f, 0.37f, 0.32f, 0.25f, norm_x, norm_y)) {
             return true;
         }
         save_panel_open_ = false;
@@ -724,18 +739,25 @@ void TouchOverlay::draw_hud_and_panels(int surface_w, int surface_h) {
     const float border_t = std::max(1.8f, fh * 0.004f);
     const float pixel = std::clamp(fh * 0.0056f, 2.0f, 5.2f);
 
-    // Top 3 utility wood plaques: SAVE | LOAD | DEV
+    // Top utility wood plaques: SAVE & LOAD (DEV only drawn when secret dev_mode_ is active)
     struct TopBtn { float cx; const char* lbl; bool active; };
-    const TopBtn top_btns[3] = {
-        {0.385f, "SAVE", false},
-        {0.500f, "LOAD", save_panel_open_},
-        {0.615f, "DEV",  dev_mode_},
-    };
+    TopBtn top_btns[3];
+    int btn_count = 2;
+    if (dev_mode_) {
+        top_btns[0] = {0.385f, "SAVE", false};
+        top_btns[1] = {0.500f, "LOAD", save_panel_open_};
+        top_btns[2] = {0.615f, "DEV",  dev_panel_open_};
+        btn_count = 3;
+    } else {
+        top_btns[0] = {0.435f, "SAVE", false};
+        top_btns[1] = {0.565f, "LOAD", save_panel_open_};
+    }
     constexpr float top_y = 0.052f;
     constexpr float top_rx = 0.068f;
     constexpr float top_ry = 0.032f;
 
-    for (const auto& tb : top_btns) {
+    for (int i = 0; i < btn_count; ++i) {
+        const auto& tb = top_btns[i];
         const float bx = tb.cx * fw;
         const float by = top_y * fh;
         const float brx = top_rx * fh;
@@ -771,11 +793,12 @@ void TouchOverlay::draw_hud_and_panels(int surface_w, int surface_h) {
         };
     } else if (dev_panel_open_) {
         active_hud_items_ = {
-            {OverlayAction::ToggleSpeed2x,   speed_2x_ ? "SPEED: 2X (AKTIF)" : "SPEED: 1X NORMAL", 0.50f, 0.22f, 0.28f, 0.033f},
-            {OverlayAction::CheatMaxGold,    "GOLD 9.999.999 G",             0.50f, 0.30f, 0.28f, 0.033f},
-            {OverlayAction::CheatMaxStamina, "STAMINA PENUH + SEGAR",        0.50f, 0.38f, 0.28f, 0.033f},
-            {OverlayAction::CheatMaxLumber,  "KAYU BANGUNAN 999",            0.50f, 0.46f, 0.28f, 0.033f},
-            {OverlayAction::DumpRam,         "DUMP RAM PS1 KE DOWNLOADS",    0.50f, 0.54f, 0.28f, 0.033f},
+            {OverlayAction::ToggleSpeed2x,   speed_2x_ ? "SPEED: 2X (AKTIF)" : "SPEED: 1X NORMAL", 0.50f, 0.215f, 0.28f, 0.031f},
+            {OverlayAction::CheatMaxGold,    "GOLD 9.999.999 G",             0.50f, 0.290f, 0.28f, 0.031f},
+            {OverlayAction::CheatMaxStamina, "STAMINA PENUH + SEGAR",        0.50f, 0.365f, 0.28f, 0.031f},
+            {OverlayAction::CheatMaxLumber,  "KAYU BANGUNAN 999",            0.50f, 0.440f, 0.28f, 0.031f},
+            {OverlayAction::DumpRam,         "DUMP RAM PS1 KE DOWNLOADS",    0.50f, 0.515f, 0.28f, 0.031f},
+            {OverlayAction::HideDevMode,     "SEMBUNYIKAN DEV MODE",         0.50f, 0.590f, 0.28f, 0.031f},
         };
     }
 
@@ -783,7 +806,7 @@ void TouchOverlay::draw_hud_and_panels(int surface_w, int surface_h) {
         const float px0 = fw * 0.24f;
         const float px1 = fw * 0.76f;
         const float py0 = fh * 0.155f;
-        const float py1 = save_panel_open_ ? fh * 0.50f : fh * 0.605f;
+        const float py1 = save_panel_open_ ? fh * 0.50f : fh * 0.650f;
         add_wood_plaque(px0, py0, px1, py1, border_t * 1.2f, false, 0.94f);
 
         const float item_pix = std::clamp(fh * 0.0052f, 1.8f, 4.8f);

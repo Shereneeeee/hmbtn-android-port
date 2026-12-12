@@ -37,6 +37,7 @@ enum class OverlayAction {
     CheatMaxStamina,
     CheatMaxLumber,
     DumpRam,
+    HideDevMode,
 };
 
 struct TouchButtonRect {
@@ -113,6 +114,8 @@ private:
     // Save/Load & Developer Mode HUD state
     bool save_panel_open_ = false;
     bool dev_mode_ = false;
+    int watermark_tap_count_ = 0;
+    double watermark_first_tap_ = 0.0;
     bool dev_panel_open_ = false;
     bool speed_2x_ = false;
     double fps_ = 60.0;
