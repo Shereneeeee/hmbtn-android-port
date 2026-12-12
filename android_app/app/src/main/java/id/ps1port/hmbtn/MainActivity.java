@@ -60,7 +60,18 @@ public class MainActivity extends NativeActivity {
 
         super.onCreate(savedInstanceState);
         try {
-            nativeLogLine("Java MainActivity.onCreate: super.onCreate complete");
+            final File intDir = getFilesDir();
+            if (intDir != null) {
+                new File(intDir, "system").mkdirs();
+                new File(intDir, "saves").mkdirs();
+                new File(intDir, "roms").mkdirs();
+            }
+            if (extDir != null) {
+                new File(extDir, "system").mkdirs();
+                new File(extDir, "saves").mkdirs();
+                new File(extDir, "roms").mkdirs();
+            }
+            nativeLogLine("Java MainActivity.onCreate: super.onCreate complete (int=" + (intDir != null ? intDir.getAbsolutePath() : "null") + ")");
         } catch (Throwable ignored) {
         }
     }

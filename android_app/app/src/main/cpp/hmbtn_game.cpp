@@ -92,17 +92,26 @@ void GameRuntime::worker_main(AAssetManager* mgr, std::string internal_dir) {
     const Clock::time_point started = Clock::now();
     RLOGI("worker: start (internal=%s)", internal_dir.c_str());
 
-    const std::string system_dir = internal_dir + "/system";
-    const std::string save_dir = internal_dir + "/saves";
+    std::string base_dir = internal_dir;
+    std::string system_dir = base_dir + "/system";
+    std::string save_dir = base_dir + "/saves";
 
     try {
         if (!ensure_dir(system_dir) || !ensure_dir(save_dir)) {
-            set_error("Tidak dapat membuat folder data internal");
-            return;
+            const int first_err = errno;
+            RLOGE("worker: internal_dir failed (%s: %s), trying external fallback",
+                  base_dir.c_str(), std::strerror(first_err));
+            base_dir = "/storage/emulated/0/Android/data/id.ps1port.hmbtn/files";
+            system_dir = base_dir + "/system";
+            save_dir = base_dir + "/saves";
+            if (!ensure_dir(system_dir) || !ensure_dir(save_dir)) {
+                set_error(std::string("Gagal folder data: ") + std::strerror(errno));
+                return;
+            }
         }
         RLOGI("worker: system=%s save=%s", system_dir.c_str(), save_dir.c_str());
 
-        auto install = AssetInstaller::ensure_iso(mgr, internal_dir, &progress_);
+        auto install = AssetInstaller::ensure_iso(mgr, base_dir, &progress_);
         if (!install.ok) {
             set_error(install.error);
             return;
