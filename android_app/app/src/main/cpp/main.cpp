@@ -498,7 +498,7 @@ void android_main(android_app* state) {
                     jni_call_open_picker(state);
                 } else if (act == ps1::OverlayAction::ExportSaveFiles) {
                     std::string mc_p, st_p;
-                    if (eng->game.export_saves(ext_path ? ext_path : "", mc_p, st_p)) {
+                    if (eng->game.export_saves((state && state->activity && state->activity->externalDataPath) ? state->activity->externalDataPath : "", mc_p, st_p)) {
                         if (!mc_p.empty()) jni_call_export_download(state, mc_p, "HMBTN_MemoryCard.srm");
                         if (!st_p.empty()) jni_call_export_download(state, st_p, "HMBTN_QuickState.state");
                         eng->game.touch_overlay().set_toast("SAVE DIEKSPOR KE DOWNLOADS");
@@ -519,7 +519,7 @@ void android_main(android_app* state) {
                     eng->game.touch_overlay().set_toast(msg);
                 } else if (act == ps1::OverlayAction::DumpRam) {
                     std::string ram_p;
-                    if (eng->game.dump_ram(ext_path ? ext_path : "", ram_p)) {
+                    if (eng->game.dump_ram((state && state->activity && state->activity->externalDataPath) ? state->activity->externalDataPath : "", ram_p)) {
                         jni_call_export_download(state, ram_p, "hmbtn_ps1_ram.bin");
                         eng->game.touch_overlay().set_toast("RAM 2MB DIEKSPOR KE DOWNLOADS");
                     }
