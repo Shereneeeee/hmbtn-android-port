@@ -18,6 +18,7 @@ target_include_directories(native_app_glue PUBLIC
 
 add_library(hmbtn_port SHARED
     main.cpp
+    ps1_crash_logger.cpp
     ps1_memory.cpp
     ps1_gte.cpp
     ps1_gpu_gles3.cpp
@@ -39,6 +40,7 @@ target_link_libraries(hmbtn_port
     native_app_glue
     android
     log
+    dl
     EGL
     GLESv3
     aaudio

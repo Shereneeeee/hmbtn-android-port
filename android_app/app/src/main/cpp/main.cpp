@@ -1,10 +1,12 @@
 #include "hmbtn_game.hpp"
+#include "ps1_crash_logger.hpp"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/input.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
+#include <memory>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "HMBTN_MAIN", __VA_ARGS__)
 
@@ -22,6 +24,7 @@ struct EngineState {
 };
 
 bool init_egl(EngineState* eng) {
+    diag::log("init_egl: start (window=%p)", eng->app ? eng->app->window : nullptr);
     const EGLint attribs[] = {
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
@@ -32,22 +35,49 @@ bool init_egl(EngineState* eng) {
         EGL_NONE
     };
     eng->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    eglInitialize(eng->display, nullptr, nullptr);
+    if (eng->display == EGL_NO_DISPLAY) {
+        diag::log("init_egl: ERROR eglGetDisplay returned EGL_NO_DISPLAY (err=0x%X)", eglGetError());
+        return false;
+    }
+    EGLint maj = 0, min = 0;
+    if (!eglInitialize(eng->display, &maj, &min)) {
+        diag::log("init_egl: ERROR eglInitialize failed (err=0x%X)", eglGetError());
+        return false;
+    }
+    diag::log("init_egl: eglInitialize OK (%d.%d)", maj, min);
 
     EGLConfig config{};
     EGLint num_configs = 0;
-    eglChooseConfig(eng->display, attribs, &config, 1, &num_configs);
+    if (!eglChooseConfig(eng->display, attribs, &config, 1, &num_configs) || num_configs == 0) {
+        diag::log("init_egl: ERROR eglChooseConfig failed (num=%d, err=0x%X)", num_configs, eglGetError());
+        return false;
+    }
+    diag::log("init_egl: eglChooseConfig OK (num_configs=%d)", num_configs);
 
     eng->surface = eglCreateWindowSurface(eng->display, config, eng->app->window, nullptr);
+    if (eng->surface == EGL_NO_SURFACE) {
+        diag::log("init_egl: ERROR eglCreateWindowSurface failed (err=0x%X)", eglGetError());
+        return false;
+    }
     const EGLint ctx_attribs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
     eng->context = eglCreateContext(eng->display, config, EGL_NO_CONTEXT, ctx_attribs);
+    if (eng->context == EGL_NO_CONTEXT) {
+        diag::log("init_egl: ERROR eglCreateContext failed (err=0x%X)", eglGetError());
+        return false;
+    }
 
     if (!eglMakeCurrent(eng->display, eng->surface, eng->surface, eng->context)) {
+        diag::log("init_egl: ERROR eglMakeCurrent failed (err=0x%X)", eglGetError());
         return false;
     }
     eglQuerySurface(eng->display, eng->surface, EGL_WIDTH, &eng->width);
     eglQuerySurface(eng->display, eng->surface, EGL_HEIGHT, &eng->height);
-    return eng->game.init(eng->app->activity->assetManager, eng->width, eng->height);
+    diag::log("init_egl: GLES3 context active (%dx%d), calling game.init", eng->width, eng->height);
+    AAssetManager* mgr = (eng->app && eng->app->activity) ? eng->app->activity->assetManager : nullptr;
+    diag::log("init_egl: AAssetManager=%p", mgr);
+    const bool ok = eng->game.init(mgr, eng->width, eng->height);
+    diag::log("init_egl: game.init returned %s", ok ? "true" : "false");
+    return ok;
 }
 
 void term_egl(EngineState* eng) {
@@ -123,14 +153,17 @@ void handle_cmd(android_app* app, int32_t cmd) {
     auto* eng = static_cast<EngineState*>(app->userData);
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:
+            diag::log("APP_CMD_INIT_WINDOW (window=%p)", app->window);
             if (app->window != nullptr) {
                 eng->ready = init_egl(eng);
             }
             break;
         case APP_CMD_TERM_WINDOW:
+            diag::log("APP_CMD_TERM_WINDOW");
             term_egl(eng);
             break;
         case APP_CMD_WINDOW_RESIZED:
+            diag::log("APP_CMD_WINDOW_RESIZED");
             if (eng->ready && eng->display != EGL_NO_DISPLAY) {
                 eglQuerySurface(eng->display, eng->surface, EGL_WIDTH, &eng->width);
                 eglQuerySurface(eng->display, eng->surface, EGL_HEIGHT, &eng->height);
@@ -145,25 +178,37 @@ void handle_cmd(android_app* app, int32_t cmd) {
 } // namespace
 
 void android_main(android_app* state) {
-    EngineState eng{};
-    eng.app = state;
-    state->userData = &eng;
+    const char* ext_path = (state && state->activity) ? state->activity->externalDataPath : nullptr;
+    diag::init_logger(ext_path);
+    diag::install_signal_handlers();
+    diag::log("android_main: entered (externalDataPath=%s)", ext_path ? ext_path : "(null)");
+
+    auto eng = std::make_unique<EngineState>();
+    diag::log("android_main: EngineState allocated on heap (%zu bytes)", sizeof(EngineState));
+    eng->app = state;
+    state->userData = eng.get();
     state->onAppCmd = handle_cmd;
     state->onInputEvent = handle_input;
 
+    bool logged_first_swap = false;
     while (true) {
         int events = 0;
         android_poll_source* source = nullptr;
-        while (ALooper_pollOnce(eng.ready ? 0 : -1, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
+        while (ALooper_pollOnce(eng->ready ? 0 : -1, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
             if (source) source->process(state, source);
             if (state->destroyRequested != 0) {
-                term_egl(&eng);
+                diag::log("android_main: destroyRequested != 0, shutting down");
+                term_egl(eng.get());
                 return;
             }
         }
-        if (eng.ready) {
-            eng.game.tick_frame();
-            eglSwapBuffers(eng.display, eng.surface);
+        if (eng->ready) {
+            eng->game.tick_frame();
+            eglSwapBuffers(eng->display, eng->surface);
+            if (!logged_first_swap) {
+                logged_first_swap = true;
+                diag::log("android_main: first eglSwapBuffers completed");
+            }
         }
     }
 }

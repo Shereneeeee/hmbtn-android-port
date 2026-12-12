@@ -1,4 +1,5 @@
 #include "hmbtn_game.hpp"
+#include "ps1_crash_logger.hpp"
 
 #include <android/log.h>
 #include <algorithm>
@@ -14,34 +15,65 @@ constexpr uint32_t kPacketBufAddr = 0x80181000u;
 } // namespace
 
 bool GameRuntime::init(AAssetManager* mgr, int surface_w, int surface_h) {
+    diag::log("GameRuntime::init: mem_.reset()");
     mem_.reset();
     gte_.reset();
 
-    if (!cdrom_.init(mgr)) return false;
-    if (!loader_.load_main_exe(cdrom_, mem_, exe_hdr_)) return false;
-    LOGI("Loaded SLUS_011.15: PC=0x%08X t_addr=0x%08X t_size=0x%X", exe_hdr_.pc, exe_hdr_.t_addr, exe_hdr_.t_size);
-
-    // Preload primary overlays from A_FILE.BIN into PS1 RAM
-    loader_.load_overlay_chunk(cdrom_, mem_, 8, 0x800B8000u);
-    loader_.load_overlay_chunk(cdrom_, mem_, 17, 0x800B7E00u);
-    loader_.load_overlay_chunk(cdrom_, mem_, 28, 0x800B8000u);
-
-    // Upload Chunk 16 TIM sprites into 1MB VRAM
-    std::vector<uint8_t> tim_chunk;
-    if (cdrom_.read_afile_chunk(16, tim_chunk)) {
-        loader_.upload_tim_to_vram(mem_, tim_chunk.data(), tim_chunk.size());
+    diag::log("GameRuntime::init: cdrom_.init(mgr=%p)", mgr);
+    if (!cdrom_.init(mgr)) {
+        diag::log("GameRuntime::init: ERROR cdrom_.init failed");
+        return false;
     }
 
-    if (!gpu_.init(surface_w, surface_h)) return false;
+    diag::log("GameRuntime::init: loader_.load_main_exe(SLUS_011.15)");
+    if (!loader_.load_main_exe(cdrom_, mem_, exe_hdr_)) {
+        diag::log("GameRuntime::init: ERROR load_main_exe failed");
+        return false;
+    }
+    diag::log("Loaded SLUS_011.15: PC=0x%08X t_addr=0x%08X t_size=0x%X", exe_hdr_.pc, exe_hdr_.t_addr, exe_hdr_.t_size);
+
+    diag::log("GameRuntime::init: loading A_FILE.BIN overlays (chunks 8, 17, 28)");
+    const bool ov8 = loader_.load_overlay_chunk(cdrom_, mem_, 8, 0x800B8000u);
+    const bool ov17 = loader_.load_overlay_chunk(cdrom_, mem_, 17, 0x800B7E00u);
+    const bool ov28 = loader_.load_overlay_chunk(cdrom_, mem_, 28, 0x800B8000u);
+    diag::log("GameRuntime::init: overlays loaded (8=%d, 17=%d, 28=%d)", ov8, ov17, ov28);
+
+    diag::log("GameRuntime::init: reading Chunk 16 TIM sprites");
+    std::vector<uint8_t> tim_chunk;
+    if (cdrom_.read_afile_chunk(16, tim_chunk)) {
+        const bool tim_ok = loader_.upload_tim_to_vram(mem_, tim_chunk.data(), tim_chunk.size());
+        diag::log("GameRuntime::init: Chunk 16 TIM uploaded (%zu bytes, ok=%d)", tim_chunk.size(), tim_ok);
+    } else {
+        diag::log("GameRuntime::init: WARNING Chunk 16 TIM read failed");
+    }
+
+    diag::log("GameRuntime::init: gpu_.init(%dx%d)", surface_w, surface_h);
+    if (!gpu_.init(surface_w, surface_h)) {
+        diag::log("GameRuntime::init: ERROR gpu_.init failed");
+        return false;
+    }
+    diag::log("GameRuntime::init: gpu_.sync_vram()");
     gpu_.sync_vram(mem_);
+
+    diag::log("GameRuntime::init: touch_.init()");
     touch_.init();
-    credit_.init(mgr);
+
+    diag::log("GameRuntime::init: credit_.init() (splash 0neShot port)");
+    const bool credit_ok = credit_.init(mgr);
+    diag::log("GameRuntime::init: credit_.init returned %s", credit_ok ? "true" : "false");
+
     scene_ = SceneState::Splash;
     splash_start_ = std::chrono::steady_clock::now();
 
+    diag::log("GameRuntime::init: spu_.init(mgr)");
     if (spu_.init(mgr)) {
-        spu_.load_bgm_wav("audio/01.wav", true);
+        diag::log("GameRuntime::init: spu_.load_bgm_wav(audio/01.wav)");
+        const bool bgm_ok = spu_.load_bgm_wav("audio/01.wav", true);
+        diag::log("GameRuntime::init: load_bgm_wav returned %s", bgm_ok ? "true" : "false");
+    } else {
+        diag::log("GameRuntime::init: WARNING spu_.init failed (continuing without audio)");
     }
+    diag::log("GameRuntime::init: COMPLETE");
     return true;
 }
 
@@ -99,6 +131,9 @@ void GameRuntime::build_ordering_table() {
 
 void GameRuntime::tick_frame() {
     ++frame_counter_;
+    if (frame_counter_ == 1) {
+        diag::log("GameRuntime::tick_frame: rendering frame #1 (Splash)");
+    }
     pad_.set_touch_mask(touch_.pad_mask());
     const uint16_t buttons = pad_.read_buttons();
 
