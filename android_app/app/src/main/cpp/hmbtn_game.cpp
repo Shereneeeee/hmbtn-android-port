@@ -1,6 +1,7 @@
 #include "hmbtn_game.hpp"
 
 #include <android/log.h>
+#include <algorithm>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <cerrno>
@@ -85,6 +86,27 @@ void GameRuntime::stop() {
     state_.store(LoadState::Idle, std::memory_order_release);
     has_frame_ = false;
     RLOGI("stop: complete");
+}
+
+void GameRuntime::set_paused(bool paused) {
+    const bool prev = paused_.exchange(paused, std::memory_order_acq_rel);
+    if (prev == paused) return;
+    touch_.clear_all();
+    const LoadState st = state_.load(std::memory_order_acquire);
+    if (paused) {
+        RLOGI("set_paused: true (state=%d)", static_cast<int>(st));
+        if (st == LoadState::Running) {
+            audio_.shutdown();
+        }
+    } else {
+        RLOGI("set_paused: false (state=%d)", static_cast<int>(st));
+        if (st == LoadState::Running) {
+            const int rate = static_cast<int>(core_.av_info().sample_rate);
+            if (rate > 0) {
+                audio_.init(rate);
+            }
+        }
+    }
 }
 
 void GameRuntime::worker_main(AAssetManager* mgr, std::string internal_dir) {
@@ -184,6 +206,7 @@ bool GameRuntime::load_core_locked() {
 }
 
 void GameRuntime::tick() {
+    if (paused_.load(std::memory_order_acquire)) return;
     const LoadState current = state_.load(std::memory_order_acquire);
     if (current == LoadState::Prepared) {
         if (!load_core_locked()) return;
@@ -194,6 +217,7 @@ void GameRuntime::tick() {
     }
 
     pad_.set_touch_mask(touch_.pad_mask());
+    pad_.set_analog_left(touch_.analog_x(), touch_.analog_y());
     core_.run();
     if (core_.frame().data) has_frame_ = true;
 }
@@ -215,9 +239,19 @@ std::string GameRuntime::error() const {
 
 int16_t GameRuntime::input_trampoline(void* user, unsigned port, unsigned device,
                                       unsigned index, unsigned id) {
-    (void)index;
     if (port != 0) return 0;
     auto* self = static_cast<GameRuntime*>(user);
+    if (device == RETRO_DEVICE_ANALOG) {
+        if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+            const int raw = (id == RETRO_DEVICE_ID_ANALOG_X)
+                ? (static_cast<int>(self->pad_.left_x()) - 128) * 256
+                : (id == RETRO_DEVICE_ID_ANALOG_Y)
+                    ? (static_cast<int>(self->pad_.left_y()) - 128) * 256
+                    : 0;
+            return static_cast<int16_t>(std::clamp(raw, -32767, 32767));
+        }
+        return 0;
+    }
     if (device != RETRO_DEVICE_JOYPAD) return 0;
 
     const uint16_t buttons = self->pad_.read_buttons();

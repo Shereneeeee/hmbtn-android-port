@@ -38,6 +38,7 @@ struct EngineState {
     int width = 1280;
     int height = 720;
     bool ready = false;
+    bool paused = false;
     hmbtn::GameRuntime game;
     retro::VideoRenderer video;
     ps1::CreditOverlay credit;
@@ -127,29 +128,37 @@ bool init_egl(EngineState* eng) {
         diag::log("init_egl: touch overlay init failed");
     }
 
-    eng->splash_start = now_seconds();
-    eng->running_since = 0.0;
-    eng->next_frame = 0.0;
-    eng->last_state = hmbtn::LoadState::Idle;
-    eng->last_state_change = eng->splash_start;
-    eng->last_heartbeat = eng->splash_start;
-    eng->frames_rendered = 0;
-    eng->first_frame_logged = false;
-    eng->prepared_announced = false;
-    if (internal && internal[0]) {
-        const bool started = eng->game.start(mgr, internal);
-        diag::log("init_egl: GameRuntime::start=%d", started ? 1 : 0);
+    if (!eng->game.is_started()) {
+        eng->splash_start = now_seconds();
+        eng->running_since = 0.0;
+        eng->next_frame = 0.0;
+        eng->last_state = hmbtn::LoadState::Idle;
+        eng->last_state_change = eng->splash_start;
+        eng->last_heartbeat = eng->splash_start;
+        eng->frames_rendered = 0;
+        eng->first_frame_logged = false;
+        eng->prepared_announced = false;
+        if (internal && internal[0]) {
+            const bool started = eng->game.start(mgr, internal);
+            diag::log("init_egl: GameRuntime::start=%d", started ? 1 : 0);
+        } else {
+            diag::log("init_egl: no internal data path, cannot provision ISO");
+        }
     } else {
-        diag::log("init_egl: no internal data path, cannot provision ISO");
+        eng->next_frame = now_seconds();
+        eng->paused = false;
+        eng->game.set_paused(false);
+        diag::log("init_egl: resumed existing GameRuntime session without restart");
     }
     return video_ok;
 }
 
 void term_egl(EngineState* eng) {
+    eng->paused = true;
+    eng->game.set_paused(true);
     eng->game.touch_overlay().shutdown();
     eng->video.shutdown();
     eng->credit.shutdown();
-    eng->game.stop();
     if (eng->display != EGL_NO_DISPLAY) {
         eglMakeCurrent(eng->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (eng->context != EGL_NO_CONTEXT) eglDestroyContext(eng->display, eng->context);
@@ -235,6 +244,21 @@ void handle_cmd(android_app* app, int32_t cmd) {
                 eglQuerySurface(eng->display, eng->surface, EGL_WIDTH, &eng->width);
                 eglQuerySurface(eng->display, eng->surface, EGL_HEIGHT, &eng->height);
                 diag::log("APP_CMD_WINDOW_RESIZED (%dx%d)", eng->width, eng->height);
+            }
+            break;
+        case APP_CMD_PAUSE:
+        case APP_CMD_STOP:
+            diag::log("APP_CMD_PAUSE/STOP: pausing emulation in background");
+            eng->paused = true;
+            eng->game.set_paused(true);
+            break;
+        case APP_CMD_RESUME:
+        case APP_CMD_GAINED_FOCUS:
+            if (eng->ready) {
+                diag::log("APP_CMD_RESUME/FOCUS: resuming emulation");
+                eng->paused = false;
+                eng->game.set_paused(false);
+                eng->next_frame = now_seconds();
             }
             break;
         case APP_CMD_LOST_FOCUS:
@@ -335,6 +359,7 @@ void android_main(android_app* state) {
             if (source) source->process(state, source);
             if (state->destroyRequested != 0) {
                 diag::log("android_main: destroyRequested != 0, shutting down");
+                eng->game.stop();
                 term_egl(eng.get());
                 return;
             }
@@ -372,7 +397,7 @@ void android_main(android_app* state) {
             // Deferred core load happens on this GL thread, then the first frame.
             eng->game.tick();
             eng->next_frame = now;
-        } else if (load_state == hmbtn::LoadState::Running) {
+        } else if (load_state == hmbtn::LoadState::Running && !eng->paused) {
             if (eng->next_frame <= 0.0) eng->next_frame = now;
             double fps = eng->game.av_info().fps;
             if (fps < 1.0) fps = 60.0;

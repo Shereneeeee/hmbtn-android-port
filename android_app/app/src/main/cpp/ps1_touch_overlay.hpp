@@ -36,10 +36,8 @@ struct TouchButtonRect {
     bool pressed = false;
 };
 
-/// Virtual PlayStation controller with vector-drawn PS1 glyphs.
-///
-/// Geometry is laid out in height-normalized units and converted to pixels at
-/// render/hit-test time, so buttons stay circular on any landscape aspect.
+/// Harvest Moon: Back to Nature themed virtual PS1 controller with left analog
+/// stick, compact precision D-Pad, and rustic wood-and-gold vector graphics.
 class TouchOverlay {
 public:
     bool init();
@@ -52,14 +50,13 @@ public:
     void clear_all();
 
     [[nodiscard]] uint16_t pad_mask() const;
+    [[nodiscard]] uint8_t analog_x() const { return analog_x_; }
+    [[nodiscard]] uint8_t analog_y() const { return analog_y_; }
     void render(int surface_w, int surface_h);
 
-    /// Draws a centered status line (uppercase, bitmap font). Used for the ISO
-    /// preparation / core loading messages above the splash progress bar.
     void render_status_line(int surface_w, int surface_h, const std::string& text,
                             float center_y_frac, float alpha);
 
-    /// Draws a wrapped, boxed message (uppercase, bitmap font) for fatal errors.
     void render_message(int surface_w, int surface_h, const std::string& text,
                         float alpha);
 
@@ -75,6 +72,19 @@ private:
     std::array<PointerState, 10> pointers_{};
     float aspect_ = 16.0f / 9.0f;
 
+    // Virtual Left Analog Stick state (normalized to surface width/height)
+    int analog_pointer_id_ = -1;
+    float analog_home_cx_ = 0.125f;
+    float analog_home_cy_ = 0.73f;
+    float analog_base_cx_ = 0.125f;
+    float analog_base_cy_ = 0.73f;
+    float analog_radius_h_ = 0.115f; // outer ring radius in height units
+    float analog_norm_dx_ = 0.0f;    // -1.0 .. +1.0
+    float analog_norm_dy_ = 0.0f;    // -1.0 .. +1.0
+    uint8_t analog_x_ = 0x80u;
+    uint8_t analog_y_ = 0x80u;
+    uint16_t analog_dpad_bits_ = 0u;
+
     GLuint program_ = 0;
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
@@ -82,6 +92,9 @@ private:
     std::vector<float> vertices_;
 
     void recompute_pressed();
+    void update_analog_from_pointer(float norm_x, float norm_y);
+    void reset_analog();
+    [[nodiscard]] bool is_in_analog_zone(float norm_x, float norm_y) const;
     [[nodiscard]] bool hit_test(const TouchButtonRect& button, float norm_x,
                                 float norm_y) const;
 
@@ -98,9 +111,13 @@ private:
                     float b, float a);
     void add_ring(float cx, float cy, float radius, float thickness, int segments,
                   float r, float g, float b, float a);
+    void add_wood_plaque(float x0, float y0, float x1, float y1, float border_t,
+                         bool pressed, float alpha);
     void add_text(float cx, float cy, float pixel, const char* text, float r, float g,
                   float b, float a);
 
+    void draw_analog_stick(int surface_w, int surface_h);
+    void draw_face_medallion(int surface_w, int surface_h);
     void draw_button(const TouchButtonRect& button, int surface_w, int surface_h,
                      float px_per_height);
     void draw_vertices(int surface_w, int surface_h);

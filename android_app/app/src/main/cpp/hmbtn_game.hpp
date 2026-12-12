@@ -49,6 +49,8 @@ public:
     [[nodiscard]] float progress() const { return progress_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::string error() const;
     [[nodiscard]] bool has_frame() const { return has_frame_; }
+    [[nodiscard]] bool is_started() const { return started_; }
+    void set_paused(bool paused);
 
     [[nodiscard]] const retro::VideoFrame& frame() const { return core_.frame(); }
     [[nodiscard]] const retro::AvInfo& av_info() const { return core_.av_info(); }
@@ -75,6 +77,7 @@ private:
     std::atomic<LoadState> state_{LoadState::Idle};
     std::atomic<float> progress_{0.0f};
     std::atomic<bool> has_frame_{false};
+    std::atomic<bool> paused_{false};
     mutable std::mutex error_mutex_;
     std::string error_;
 

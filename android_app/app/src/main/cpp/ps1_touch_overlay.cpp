@@ -95,22 +95,26 @@ const Glyph* find_glyph(char c) {
 } // namespace
 
 bool TouchOverlay::init() {
+    // Compact precision D-Pad sits above the primary Left Analog Stick;
+    // right side holds the 4 PS1 action buttons on a wooden medallion.
     buttons_ = {{
-        {PAD_UP,       0.145f, 0.60f, 0.050f, 0.050f, TouchIcon::Up,     false},
-        {PAD_DOWN,     0.145f, 0.82f, 0.050f, 0.050f, TouchIcon::Down,   false},
-        {PAD_LEFT,     0.085f, 0.71f, 0.050f, 0.050f, TouchIcon::Left,   false},
-        {PAD_RIGHT,    0.205f, 0.71f, 0.050f, 0.050f, TouchIcon::Right,  false},
-        {PAD_TRIANGLE, 0.865f, 0.60f, 0.050f, 0.050f, TouchIcon::Triangle, false},
-        {PAD_CROSS,    0.865f, 0.82f, 0.050f, 0.050f, TouchIcon::Cross,  false},
-        {PAD_SQUARE,   0.805f, 0.71f, 0.050f, 0.050f, TouchIcon::Square, false},
-        {PAD_CIRCLE,   0.925f, 0.71f, 0.050f, 0.050f, TouchIcon::Circle, false},
-        {PAD_L1,       0.065f, 0.14f, 0.060f, 0.042f, TouchIcon::L1,     false},
-        {PAD_L2,       0.065f, 0.245f, 0.060f, 0.042f, TouchIcon::L2,    false},
-        {PAD_R1,       0.935f, 0.14f, 0.060f, 0.042f, TouchIcon::R1,     false},
-        {PAD_R2,       0.935f, 0.245f, 0.060f, 0.042f, TouchIcon::R2,    false},
-        {PAD_SELECT,   0.43f, 0.925f, 0.080f, 0.038f, TouchIcon::Select, false},
-        {PAD_START,    0.57f, 0.925f, 0.080f, 0.038f, TouchIcon::Start,  false},
+        {PAD_UP,       0.105f, 0.365f, 0.032f, 0.032f, TouchIcon::Up,       false},
+        {PAD_DOWN,     0.105f, 0.495f, 0.032f, 0.032f, TouchIcon::Down,     false},
+        {PAD_LEFT,     0.068f, 0.430f, 0.032f, 0.032f, TouchIcon::Left,     false},
+        {PAD_RIGHT,    0.142f, 0.430f, 0.032f, 0.032f, TouchIcon::Right,    false},
+        {PAD_TRIANGLE, 0.875f, 0.560f, 0.054f, 0.054f, TouchIcon::Triangle, false},
+        {PAD_CROSS,    0.875f, 0.800f, 0.054f, 0.054f, TouchIcon::Cross,    false},
+        {PAD_SQUARE,   0.812f, 0.680f, 0.054f, 0.054f, TouchIcon::Square,   false},
+        {PAD_CIRCLE,   0.938f, 0.680f, 0.054f, 0.054f, TouchIcon::Circle,   false},
+        {PAD_L1,       0.062f, 0.115f, 0.060f, 0.040f, TouchIcon::L1,       false},
+        {PAD_L2,       0.062f, 0.215f, 0.060f, 0.040f, TouchIcon::L2,       false},
+        {PAD_R1,       0.938f, 0.115f, 0.060f, 0.040f, TouchIcon::R1,       false},
+        {PAD_R2,       0.938f, 0.215f, 0.060f, 0.040f, TouchIcon::R2,       false},
+        {PAD_SELECT,   0.435f, 0.935f, 0.075f, 0.034f, TouchIcon::Select,   false},
+        {PAD_START,    0.565f, 0.935f, 0.075f, 0.034f, TouchIcon::Start,    false},
     }};
+
+    reset_analog();
 
     GLuint vs = compile_ov_shader(GL_VERTEX_SHADER, kOverlayVert);
     GLuint fs = compile_ov_shader(GL_FRAGMENT_SHADER, kOverlayFrag);
@@ -149,7 +153,85 @@ void TouchOverlay::set_viewport(int surface_w, int surface_h) {
     }
 }
 
+bool TouchOverlay::is_in_analog_zone(float norm_x, float norm_y) const {
+    const float dx = (norm_x - analog_home_cx_) * aspect_;
+    const float dy = norm_y - analog_home_cy_;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    // Generous touch capture around lower-left stick, without stealing D-pad
+    return dist <= analog_radius_h_ * 1.65f && norm_y >= 0.54f && norm_x <= 0.34f;
+}
+
+void TouchOverlay::reset_analog() {
+    analog_pointer_id_ = -1;
+    analog_base_cx_ = analog_home_cx_;
+    analog_base_cy_ = analog_home_cy_;
+    analog_norm_dx_ = 0.0f;
+    analog_norm_dy_ = 0.0f;
+    analog_x_ = 0x80u;
+    analog_y_ = 0x80u;
+    analog_dpad_bits_ = 0u;
+}
+
+void TouchOverlay::update_analog_from_pointer(float norm_x, float norm_y) {
+    float dx = (norm_x - analog_base_cx_) * aspect_;
+    float dy = norm_y - analog_base_cy_;
+    const float max_r = analog_radius_h_ * 0.85f;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    if (dist > max_r && dist > 0.0001f) {
+        dx = dx / dist * max_r;
+        dy = dy / dist * max_r;
+    }
+
+    analog_norm_dx_ = std::clamp(dx / max_r, -1.0f, 1.0f);
+    analog_norm_dy_ = std::clamp(dy / max_r, -1.0f, 1.0f);
+
+    const float mag = std::sqrt(analog_norm_dx_ * analog_norm_dx_ +
+                                analog_norm_dy_ * analog_norm_dy_);
+    constexpr float kDeadzone = 0.20f;
+    if (mag < kDeadzone) {
+        analog_x_ = 0x80u;
+        analog_y_ = 0x80u;
+        analog_dpad_bits_ = 0u;
+        return;
+    }
+
+    // Rescale smoothly outside deadzone so full walk/run speed is easy to reach
+    const float scaled = std::clamp((mag - kDeadzone) / (1.0f - kDeadzone), 0.0f, 1.0f);
+    const float nx = (analog_norm_dx_ / mag) * scaled;
+    const float ny = (analog_norm_dy_ / mag) * scaled;
+
+    analog_x_ = static_cast<uint8_t>(std::clamp(128.0f + nx * 127.0f, 0.0f, 255.0f));
+    analog_y_ = static_cast<uint8_t>(std::clamp(128.0f + ny * 127.0f, 0.0f, 255.0f));
+
+    // Also drive 8-way D-Pad directions so Harvest Moon BTN responds in both
+    // digital and DualShock analog states seamlessly.
+    uint16_t bits = 0u;
+    constexpr float kAxisThreshold = 0.36f;
+    if (ny < -kAxisThreshold) bits |= PAD_UP;
+    if (ny >  kAxisThreshold) bits |= PAD_DOWN;
+    if (nx < -kAxisThreshold) bits |= PAD_LEFT;
+    if (nx >  kAxisThreshold) bits |= PAD_RIGHT;
+    analog_dpad_bits_ = bits;
+}
+
 void TouchOverlay::handle_pointer_down(int pointer_id, float norm_x, float norm_y) {
+    if (analog_pointer_id_ == -1 && is_in_analog_zone(norm_x, norm_y)) {
+        analog_pointer_id_ = pointer_id;
+        // Slight floating anchor within 35% of home center for thumb comfort
+        const float dx = (norm_x - analog_home_cx_) * aspect_;
+        const float dy = norm_y - analog_home_cy_;
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        if (dist <= analog_radius_h_ * 0.45f) {
+            analog_base_cx_ = norm_x;
+            analog_base_cy_ = norm_y;
+        } else {
+            analog_base_cx_ = analog_home_cx_;
+            analog_base_cy_ = analog_home_cy_;
+        }
+        update_analog_from_pointer(norm_x, norm_y);
+        return;
+    }
+
     for (auto& p : pointers_) {
         if (p.id == -1 || p.id == pointer_id) {
             p = {pointer_id, norm_x, norm_y};
@@ -160,6 +242,10 @@ void TouchOverlay::handle_pointer_down(int pointer_id, float norm_x, float norm_
 }
 
 void TouchOverlay::handle_pointer_move(int pointer_id, float norm_x, float norm_y) {
+    if (pointer_id == analog_pointer_id_) {
+        update_analog_from_pointer(norm_x, norm_y);
+        return;
+    }
     for (auto& p : pointers_) {
         if (p.id == pointer_id) {
             p.x = norm_x;
@@ -171,6 +257,10 @@ void TouchOverlay::handle_pointer_move(int pointer_id, float norm_x, float norm_
 }
 
 void TouchOverlay::handle_pointer_up(int pointer_id) {
+    if (pointer_id == analog_pointer_id_) {
+        reset_analog();
+        return;
+    }
     for (auto& p : pointers_) {
         if (p.id == pointer_id) p.id = -1;
     }
@@ -178,6 +268,7 @@ void TouchOverlay::handle_pointer_up(int pointer_id) {
 }
 
 void TouchOverlay::clear_all() {
+    reset_analog();
     for (auto& p : pointers_) p.id = -1;
     recompute_pressed();
 }
@@ -186,7 +277,7 @@ bool TouchOverlay::hit_test(const TouchButtonRect& button, float norm_x,
                             float norm_y) const {
     const float dx = (norm_x - button.cx) * aspect_;
     const float dy = norm_y - button.cy;
-    return std::fabs(dx) <= button.rx && std::fabs(dy) <= button.ry;
+    return std::fabs(dx) <= button.rx * 1.12f && std::fabs(dy) <= button.ry * 1.12f;
 }
 
 void TouchOverlay::recompute_pressed() {
@@ -207,6 +298,7 @@ uint16_t TouchOverlay::pad_mask() const {
     for (const auto& b : buttons_) {
         if (b.pressed) mask &= static_cast<uint16_t>(~b.btn);
     }
+    mask &= static_cast<uint16_t>(~analog_dpad_bits_);
     return mask;
 }
 
@@ -285,6 +377,46 @@ void TouchOverlay::add_ring(float cx, float cy, float radius, float thickness,
     }
 }
 
+// Rustic Harvest Moon wooden signboard plaque with brass corner rivets
+void TouchOverlay::add_wood_plaque(float x0, float y0, float x1, float y1,
+                                   float border_t, bool pressed, float alpha) {
+    const float shadow_off = border_t * 1.2f;
+    // Drop shadow
+    add_quad(x0 + shadow_off, y0 + shadow_off, x1 + shadow_off, y1 + shadow_off,
+             0.06f, 0.03f, 0.01f, 0.45f * alpha);
+
+    // Rich barn-wood base & warm honey-oak bevel
+    if (pressed) {
+        add_quad(x0, y0, x1, y1, 0.48f, 0.30f, 0.14f, 0.88f * alpha);
+        add_quad(x0 + border_t, y0 + border_t, x1 - border_t, y1 - border_t,
+                 0.60f, 0.39f, 0.18f, 0.90f * alpha);
+    } else {
+        add_quad(x0, y0, x1, y1, 0.25f, 0.15f, 0.07f, 0.72f * alpha);
+        add_quad(x0 + border_t, y0 + border_t, x1 - border_t, y1 - border_t,
+                 0.36f, 0.22f, 0.11f, 0.76f * alpha);
+    }
+
+    // Subtle wood-grain horizontal plank stripe
+    const float mid_y = (y0 + y1) * 0.5f;
+    add_quad(x0 + border_t * 1.5f, mid_y - border_t * 0.3f,
+             x1 - border_t * 1.5f, mid_y + border_t * 0.3f,
+             0.18f, 0.10f, 0.04f, 0.35f * alpha);
+
+    // Harvest gold border
+    const float gr = pressed ? 1.00f : 0.90f;
+    const float gg = pressed ? 0.88f : 0.72f;
+    const float gb = pressed ? 0.42f : 0.30f;
+    add_rect_outline(x0, y0, x1, y1, border_t, gr, gg, gb, (pressed ? 1.0f : 0.86f) * alpha);
+
+    // Brass corner rivets
+    const float inset = border_t * 2.1f;
+    const float rivet_r = std::max(1.8f, border_t * 0.85f);
+    add_circle(x0 + inset, y0 + inset, rivet_r, 10, gr, gg, gb, 0.90f * alpha);
+    add_circle(x1 - inset, y0 + inset, rivet_r, 10, gr, gg, gb, 0.90f * alpha);
+    add_circle(x0 + inset, y1 - inset, rivet_r, 10, gr, gg, gb, 0.90f * alpha);
+    add_circle(x1 - inset, y1 - inset, rivet_r, 10, gr, gg, gb, 0.90f * alpha);
+}
+
 void TouchOverlay::add_text(float cx, float cy, float pixel, const char* text, float r,
                             float g, float b, float a) {
     if (!text || !*text) return;
@@ -310,6 +442,80 @@ void TouchOverlay::add_text(float cx, float cy, float pixel, const char* text, f
     }
 }
 
+void TouchOverlay::draw_analog_stick(int surface_w, int surface_h) {
+    const float fw = static_cast<float>(surface_w);
+    const float fh = static_cast<float>(surface_h);
+    const float base_x = analog_base_cx_ * fw;
+    const float base_y = analog_base_cy_ * fh;
+    const float outer_r = analog_radius_h_ * fh;
+    const float border_t = std::max(2.2f, fh * 0.005f);
+    const bool active = (analog_pointer_id_ != -1);
+
+    // Outer wooden socket & meadow-moss ring
+    add_circle(base_x + border_t, base_y + border_t * 1.4f, outer_r * 1.03f, 36,
+               0.05f, 0.03f, 0.01f, 0.42f);
+    add_circle(base_x, base_y, outer_r, 36,
+               0.24f, 0.14f, 0.07f, active ? 0.68f : 0.48f);
+    add_circle(base_x, base_y, outer_r * 0.84f, 32,
+               0.15f, 0.09f, 0.04f, active ? 0.72f : 0.50f);
+
+    // Harvest-gold outer rim + subtle meadow-green inner accent ring
+    add_ring(base_x, base_y, outer_r, border_t * 1.15f, 36,
+             active ? 1.00f : 0.90f, active ? 0.86f : 0.71f, active ? 0.40f : 0.28f,
+             active ? 0.96f : 0.78f);
+    add_ring(base_x, base_y, outer_r * 0.84f, std::max(1.2f, border_t * 0.55f), 32,
+             0.38f, 0.68f, 0.30f, active ? 0.65f : 0.38f);
+
+    // 8 compass tick notches around the wooden socket
+    for (int i = 0; i < 8; ++i) {
+        const float ang = static_cast<float>(i) * (kPi * 0.25f);
+        const float r0 = outer_r * 0.68f;
+        const float r1 = outer_r * 0.80f;
+        add_line(base_x + std::cos(ang) * r0, base_y + std::sin(ang) * r0,
+                 base_x + std::cos(ang) * r1, base_y + std::sin(ang) * r1,
+                 std::max(1.5f, border_t * 0.65f), 0.92f, 0.76f, 0.36f,
+                 active ? 0.70f : 0.38f);
+    }
+
+    // Thumbstick shaft & movable oak-and-gold cap
+    const float max_travel = outer_r * 0.58f;
+    const float knob_x = base_x + analog_norm_dx_ * max_travel;
+    const float knob_y = base_y + analog_norm_dy_ * max_travel;
+    const float knob_r = outer_r * 0.44f;
+
+    if (active) {
+        add_line(base_x, base_y, knob_x, knob_y, knob_r * 0.55f,
+                 0.20f, 0.12f, 0.05f, 0.65f);
+    }
+
+    // Knob shadow
+    add_circle(knob_x + border_t * 0.8f, knob_y + border_t * 1.2f, knob_r * 1.04f, 28,
+               0.04f, 0.02f, 0.01f, 0.50f);
+    // Warm oak thumb cap
+    add_circle(knob_x, knob_y, knob_r, 28,
+               active ? 0.56f : 0.42f, active ? 0.36f : 0.26f, active ? 0.17f : 0.12f,
+               active ? 0.94f : 0.78f);
+    add_circle(knob_x, knob_y, knob_r * 0.72f, 24,
+               active ? 0.68f : 0.50f, active ? 0.45f : 0.32f, active ? 0.22f : 0.16f,
+               active ? 0.92f : 0.74f);
+    // Gold ring & center grip dot
+    add_ring(knob_x, knob_y, knob_r, border_t, 28,
+             1.00f, 0.86f, 0.42f, active ? 1.0f : 0.82f);
+    add_circle(knob_x, knob_y, knob_r * 0.20f, 16,
+             0.96f, 0.82f, 0.42f, active ? 0.85f : 0.45f);
+}
+
+void TouchOverlay::draw_face_medallion(int surface_w, int surface_h) {
+    // Subtle wooden backing disc connecting the 4 right-side PS1 action buttons
+    const float cx = 0.875f * static_cast<float>(surface_w);
+    const float cy = 0.680f * static_cast<float>(surface_h);
+    const float r = 0.182f * static_cast<float>(surface_h);
+    const float border_t = std::max(1.8f, static_cast<float>(surface_h) * 0.004f);
+
+    add_circle(cx, cy, r, 40, 0.20f, 0.12f, 0.06f, 0.30f);
+    add_ring(cx, cy, r, border_t, 40, 0.86f, 0.68f, 0.28f, 0.42f);
+}
+
 void TouchOverlay::draw_button(const TouchButtonRect& button, int surface_w,
                                int surface_h, float px_per_height) {
     (void)px_per_height;
@@ -320,8 +526,6 @@ void TouchOverlay::draw_button(const TouchButtonRect& button, int surface_w,
     const float thickness = std::max(2.0f, static_cast<float>(surface_h) * 0.0045f);
     const bool pressed = button.pressed;
 
-    const float border_alpha = pressed ? 1.0f : 0.82f;
-    const float fill_alpha = pressed ? 0.72f : 0.42f;
     const bool round = (button.icon != TouchIcon::L1 && button.icon != TouchIcon::L2 &&
                         button.icon != TouchIcon::R1 && button.icon != TouchIcon::R2 &&
                         button.icon != TouchIcon::Start &&
@@ -329,53 +533,56 @@ void TouchOverlay::draw_button(const TouchButtonRect& button, int surface_w,
 
     if (round) {
         const float radius = std::min(rx, ry);
-        add_circle(cx, cy, radius, 28, 0.015f, 0.025f, 0.045f, fill_alpha);
-        add_ring(cx, cy, radius, thickness, 28, 0.90f, 0.94f, 0.98f, border_alpha);
-        add_ring(cx, cy, radius * 0.78f, std::max(1.0f, thickness * 0.5f), 24,
-                 0.55f, 0.65f, 0.78f, pressed ? 0.55f : 0.28f);
+        // Drop shadow
+        add_circle(cx + thickness * 0.7f, cy + thickness, radius * 1.02f, 28,
+                   0.05f, 0.03f, 0.01f, 0.45f);
+        // Warm oak button body
+        add_circle(cx, cy, radius, 28,
+                   pressed ? 0.55f : 0.32f,
+                   pressed ? 0.36f : 0.20f,
+                   pressed ? 0.17f : 0.09f,
+                   pressed ? 0.90f : 0.64f);
+        // Inner warm highlight disc
+        add_circle(cx, cy, radius * 0.78f, 24,
+                   pressed ? 0.65f : 0.40f,
+                   pressed ? 0.43f : 0.25f,
+                   pressed ? 0.21f : 0.12f,
+                   pressed ? 0.88f : 0.56f);
+        // Harvest-gold outer rim
+        add_ring(cx, cy, radius, thickness, 28,
+                 pressed ? 1.00f : 0.90f,
+                 pressed ? 0.88f : 0.72f,
+                 pressed ? 0.44f : 0.30f,
+                 pressed ? 1.00f : 0.82f);
     } else {
-        const float bevel = std::min(rx, ry) * 0.22f;
-        add_quad(cx - rx + bevel, cy - ry, cx + rx - bevel, cy + ry,
-                 0.015f, 0.025f, 0.045f, fill_alpha);
-        add_quad(cx - rx, cy - ry + bevel, cx + rx, cy + ry - bevel,
-                 0.015f, 0.025f, 0.045f, fill_alpha);
-        add_circle(cx - rx + bevel, cy - ry + bevel, bevel, 12, 0.015f, 0.025f, 0.045f,
-                   fill_alpha);
-        add_circle(cx + rx - bevel, cy - ry + bevel, bevel, 12, 0.015f, 0.025f, 0.045f,
-                   fill_alpha);
-        add_circle(cx - rx + bevel, cy + ry - bevel, bevel, 12, 0.015f, 0.025f, 0.045f,
-                   fill_alpha);
-        add_circle(cx + rx - bevel, cy + ry - bevel, bevel, 12, 0.015f, 0.025f, 0.045f,
-                   fill_alpha);
-        add_rect_outline(cx - rx, cy - ry, cx + rx, cy + ry, thickness,
-                         0.90f, 0.94f, 0.98f, border_alpha);
+        add_wood_plaque(cx - rx, cy - ry, cx + rx, cy + ry, thickness, pressed, 0.92f);
     }
 
     const float s = std::min(rx, ry) * 0.52f;
     switch (button.icon) {
         case TouchIcon::Up:
-            add_line(cx - s, cy + s * 0.25f, cx, cy - s * 0.45f, thickness * 1.1f,
-                     0.93f, 0.97f, 1.0f, 0.98f);
-            add_line(cx, cy - s * 0.45f, cx + s, cy + s * 0.25f, thickness * 1.1f,
-                     0.93f, 0.97f, 1.0f, 0.98f);
+            add_line(cx - s, cy + s * 0.25f, cx, cy - s * 0.45f, thickness * 1.15f,
+                     1.00f, 0.94f, 0.76f, 0.96f);
+            add_line(cx, cy - s * 0.45f, cx + s, cy + s * 0.25f, thickness * 1.15f,
+                     1.00f, 0.94f, 0.76f, 0.96f);
             break;
         case TouchIcon::Down:
-            add_line(cx - s, cy - s * 0.25f, cx, cy + s * 0.45f, thickness * 1.1f,
-                     0.93f, 0.97f, 1.0f, 0.98f);
-            add_line(cx, cy + s * 0.45f, cx + s, cy - s * 0.25f, thickness * 1.1f,
-                     0.93f, 0.97f, 1.0f, 0.98f);
+            add_line(cx - s, cy - s * 0.25f, cx, cy + s * 0.45f, thickness * 1.15f,
+                     1.00f, 0.94f, 0.76f, 0.96f);
+            add_line(cx, cy + s * 0.45f, cx + s, cy - s * 0.25f, thickness * 1.15f,
+                     1.00f, 0.94f, 0.76f, 0.96f);
             break;
         case TouchIcon::Left:
-            add_line(cx + s * 0.25f, cy - s, cx - s * 0.45f, cy, thickness * 1.1f,
-                     0.93f, 0.97f, 1.0f, 0.98f);
-            add_line(cx - s * 0.45f, cy, cx + s * 0.25f, cy + s, thickness * 1.1f,
-                     0.93f, 0.97f, 1.0f, 0.98f);
+            add_line(cx + s * 0.25f, cy - s, cx - s * 0.45f, cy, thickness * 1.15f,
+                     1.00f, 0.94f, 0.76f, 0.96f);
+            add_line(cx - s * 0.45f, cy, cx + s * 0.25f, cy + s, thickness * 1.15f,
+                     1.00f, 0.94f, 0.76f, 0.96f);
             break;
         case TouchIcon::Right:
-            add_line(cx - s * 0.25f, cy - s, cx + s * 0.45f, cy, thickness * 1.1f,
-                     0.93f, 0.97f, 1.0f, 0.98f);
-            add_line(cx + s * 0.45f, cy, cx - s * 0.25f, cy + s, thickness * 1.1f,
-                     0.93f, 0.97f, 1.0f, 0.98f);
+            add_line(cx - s * 0.25f, cy - s, cx + s * 0.45f, cy, thickness * 1.15f,
+                     1.00f, 0.94f, 0.76f, 0.96f);
+            add_line(cx + s * 0.45f, cy, cx - s * 0.25f, cy + s, thickness * 1.15f,
+                     1.00f, 0.94f, 0.76f, 0.96f);
             break;
         case TouchIcon::Triangle: {
             const float top_y = cy - s;
@@ -383,25 +590,24 @@ void TouchOverlay::draw_button(const TouchButtonRect& button, int surface_w,
             const float left_x = cx - s * 0.866f;
             const float right_x = cx + s * 0.866f;
             add_triangle(cx, top_y, left_x, bottom_y, right_x, bottom_y,
-                         0.22f, 0.95f, 0.50f, pressed ? 0.45f : 0.25f);
-            add_line(cx, top_y, left_x, bottom_y, thickness, 0.22f, 0.95f, 0.50f, 0.98f);
-            add_line(left_x, bottom_y, right_x, bottom_y, thickness, 0.22f, 0.95f, 0.50f,
-                     0.98f);
-            add_line(right_x, bottom_y, cx, top_y, thickness, 0.22f, 0.95f, 0.50f, 0.98f);
+                         0.30f, 0.94f, 0.52f, pressed ? 0.48f : 0.24f);
+            add_line(cx, top_y, left_x, bottom_y, thickness * 1.1f, 0.34f, 0.96f, 0.56f, 0.98f);
+            add_line(left_x, bottom_y, right_x, bottom_y, thickness * 1.1f, 0.34f, 0.96f, 0.56f, 0.98f);
+            add_line(right_x, bottom_y, cx, top_y, thickness * 1.1f, 0.34f, 0.96f, 0.56f, 0.98f);
             break;
         }
         case TouchIcon::Circle:
-            add_ring(cx, cy, s * 0.95f, thickness, 28, 1.0f, 0.34f, 0.34f, 0.98f);
+            add_ring(cx, cy, s * 0.92f, thickness * 1.1f, 28, 1.00f, 0.40f, 0.38f, 0.98f);
             break;
         case TouchIcon::Cross:
             add_line(cx - s * 0.72f, cy - s * 0.72f, cx + s * 0.72f, cy + s * 0.72f,
-                     thickness * 1.1f, 0.35f, 0.66f, 1.0f, 0.98f);
+                     thickness * 1.2f, 0.42f, 0.74f, 1.00f, 0.98f);
             add_line(cx + s * 0.72f, cy - s * 0.72f, cx - s * 0.72f, cy + s * 0.72f,
-                     thickness * 1.1f, 0.35f, 0.66f, 1.0f, 0.98f);
+                     thickness * 1.2f, 0.42f, 0.74f, 1.00f, 0.98f);
             break;
         case TouchIcon::Square:
-            add_rect_outline(cx - s * 0.78f, cy - s * 0.78f, cx + s * 0.78f,
-                             cy + s * 0.78f, thickness, 1.0f, 0.46f, 0.90f, 0.98f);
+            add_rect_outline(cx - s * 0.76f, cy - s * 0.76f, cx + s * 0.76f,
+                             cy + s * 0.76f, thickness * 1.1f, 1.00f, 0.52f, 0.84f, 0.98f);
             break;
         case TouchIcon::L1:
         case TouchIcon::L2:
@@ -410,19 +616,21 @@ void TouchOverlay::draw_button(const TouchButtonRect& button, int surface_w,
             const char* label = button.icon == TouchIcon::L1 ? "L1"
                               : button.icon == TouchIcon::L2 ? "L2"
                               : button.icon == TouchIcon::R1 ? "R1" : "R2";
-            const float pixel = std::clamp(static_cast<float>(surface_h) * 0.0075f,
+            const float pixel = std::clamp(static_cast<float>(surface_h) * 0.0072f,
                                            2.0f, 7.0f);
-            add_text(cx, cy, pixel, label, 0.95f, 0.98f, 1.0f, 0.98f);
+            add_text(cx + 1.0f, cy + 1.0f, pixel, label, 0.10f, 0.05f, 0.02f, 0.85f);
+            add_text(cx, cy, pixel, label, 1.00f, 0.95f, 0.78f, 0.98f);
             break;
         }
         case TouchIcon::Start:
         case TouchIcon::Select: {
             const char* label = button.icon == TouchIcon::Start ? "START" : "SELECT";
             const float len = static_cast<float>(std::strlen(label));
-            const float pixel = std::clamp((rx * 2.0f * 0.82f) / (6.0f * len),
+            const float pixel = std::clamp((rx * 2.0f * 0.78f) / (6.0f * len),
                                            1.5f,
-                                           static_cast<float>(surface_h) * 0.0065f);
-            add_text(cx, cy, pixel, label, 0.95f, 0.98f, 1.0f, 0.98f);
+                                           static_cast<float>(surface_h) * 0.0062f);
+            add_text(cx + 1.0f, cy + 1.0f, pixel, label, 0.10f, 0.05f, 0.02f, 0.85f);
+            add_text(cx, cy, pixel, label, 1.00f, 0.95f, 0.78f, 0.98f);
             break;
         }
     }
@@ -448,7 +656,9 @@ void TouchOverlay::render(int surface_w, int surface_h) {
     set_viewport(surface_w, surface_h);
 
     vertices_.clear();
-    vertices_.reserve(buttons_.size() * 512);
+    vertices_.reserve(buttons_.size() * 640 + 2048);
+    draw_face_medallion(surface_w, surface_h);
+    draw_analog_stick(surface_w, surface_h);
     const float px_per_height = static_cast<float>(surface_h);
     for (const auto& button : buttons_) {
         draw_button(button, surface_w, surface_h, px_per_height);
@@ -464,7 +674,7 @@ void TouchOverlay::render_status_line(int surface_w, int surface_h, const std::s
     const float cy = static_cast<float>(surface_h) * center_y_frac;
     vertices_.clear();
     add_text(cx + 1.0f, cy + 1.0f, pixel, text.c_str(), 0.0f, 0.0f, 0.0f, alpha * 0.8f);
-    add_text(cx, cy, pixel, text.c_str(), 1.0f, 0.98f, 0.85f, alpha);
+    add_text(cx, cy, pixel, text.c_str(), 1.0f, 0.95f, 0.78f, alpha);
     draw_vertices(surface_w, surface_h);
 }
 
@@ -476,7 +686,6 @@ void TouchOverlay::render_message(int surface_w, int surface_h, const std::strin
     const int max_chars = std::max(16, static_cast<int>(
         static_cast<float>(surface_w) * 0.86f / (6.0f * pixel)));
     const int max_lines = 8;
-
     std::vector<std::string> lines;
     std::string current;
     std::string word;
@@ -515,15 +724,12 @@ void TouchOverlay::render_message(int surface_w, int surface_h, const std::strin
     const float panel_y = static_cast<float>(surface_h) * 0.30f;
 
     vertices_.clear();
-    add_quad(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
-             0.0f, 0.0f, 0.0f, 0.78f * alpha);
-    add_rect_outline(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
-                     1.5f, 0.95f, 0.55f, 0.20f, alpha);
-
+    add_wood_plaque(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
+                    2.0f, false, alpha);
     const float cx = static_cast<float>(surface_w) * 0.5f;
     for (size_t i = 0; i < lines.size(); ++i) {
         const float cy = panel_y + 3.0f * pixel + (static_cast<float>(i) + 0.5f) * line_h;
-        add_text(cx, cy, pixel, lines[i].c_str(), 1.0f, 0.82f, 0.40f, alpha);
+        add_text(cx, cy, pixel, lines[i].c_str(), 1.0f, 0.92f, 0.72f, alpha);
     }
     draw_vertices(surface_w, surface_h);
 }
