@@ -1,11 +1,16 @@
 #include "hmbtn_game.hpp"
 #include "ps1_crash_logger.hpp"
+#include "ps1_credit_overlay.hpp"
+#include "retro_video.hpp"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/input.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
+#include <algorithm>
+#include <cmath>
+#include <ctime>
 #include <memory>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "HMBTN_MAIN", __VA_ARGS__)
@@ -21,7 +26,19 @@ struct EngineState {
     int height = 720;
     bool ready = false;
     hmbtn::GameRuntime game;
+    retro::VideoRenderer video;
+    ps1::CreditOverlay credit;
+    double splash_start = 0.0;
+    double running_since = 0.0;
+    double next_frame = 0.0;
+    bool logged_first_swap = false;
 };
+
+double now_seconds() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
 
 bool init_egl(EngineState* eng) {
     diag::log("init_egl: start (window=%p)", eng->app ? eng->app->window : nullptr);
@@ -52,7 +69,6 @@ bool init_egl(EngineState* eng) {
         diag::log("init_egl: ERROR eglChooseConfig failed (num=%d, err=0x%X)", num_configs, eglGetError());
         return false;
     }
-    diag::log("init_egl: eglChooseConfig OK (num_configs=%d)", num_configs);
 
     eng->surface = eglCreateWindowSurface(eng->display, config, eng->app->window, nullptr);
     if (eng->surface == EGL_NO_SURFACE) {
@@ -65,23 +81,49 @@ bool init_egl(EngineState* eng) {
         diag::log("init_egl: ERROR eglCreateContext failed (err=0x%X)", eglGetError());
         return false;
     }
-
     if (!eglMakeCurrent(eng->display, eng->surface, eng->surface, eng->context)) {
         diag::log("init_egl: ERROR eglMakeCurrent failed (err=0x%X)", eglGetError());
         return false;
     }
+    eglSwapInterval(eng->display, 1);
     eglQuerySurface(eng->display, eng->surface, EGL_WIDTH, &eng->width);
     eglQuerySurface(eng->display, eng->surface, EGL_HEIGHT, &eng->height);
-    diag::log("init_egl: GLES3 context active (%dx%d), calling game.init", eng->width, eng->height);
+    diag::log("init_egl: GLES3 context active (%dx%d)", eng->width, eng->height);
+
     AAssetManager* mgr = (eng->app && eng->app->activity) ? eng->app->activity->assetManager : nullptr;
-    diag::log("init_egl: AAssetManager=%p", mgr);
-    const bool ok = eng->game.init(mgr, eng->width, eng->height);
-    diag::log("init_egl: game.init returned %s", ok ? "true" : "false");
-    return ok;
+    const char* internal = (eng->app && eng->app->activity)
+        ? eng->app->activity->internalDataPath : nullptr;
+    if (!internal || !internal[0]) {
+        internal = (eng->app && eng->app->activity)
+            ? eng->app->activity->externalDataPath : nullptr;
+    }
+    diag::log("init_egl: AAssetManager=%p internalDataPath=%s", mgr,
+              internal ? internal : "(null)");
+
+    const bool video_ok = eng->video.init();
+    if (!video_ok) diag::log("init_egl: video renderer init failed");
+    const bool credit_ok = eng->credit.init(mgr);
+    if (!credit_ok) diag::log("init_egl: credit overlay init failed");
+    if (!eng->game.touch_overlay().init()) {
+        diag::log("init_egl: touch overlay init failed");
+    }
+
+    eng->splash_start = now_seconds();
+    eng->running_since = 0.0;
+    eng->next_frame = 0.0;
+    if (internal && internal[0]) {
+        eng->game.start(mgr, internal);
+    } else {
+        diag::log("init_egl: no internal data path, cannot provision ISO");
+    }
+    return video_ok;
 }
 
 void term_egl(EngineState* eng) {
-    eng->game.shutdown();
+    eng->game.touch_overlay().shutdown();
+    eng->video.shutdown();
+    eng->credit.shutdown();
+    eng->game.stop();
     if (eng->display != EGL_NO_DISPLAY) {
         eglMakeCurrent(eng->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (eng->context != EGL_NO_CONTEXT) eglDestroyContext(eng->display, eng->context);
@@ -163,15 +205,61 @@ void handle_cmd(android_app* app, int32_t cmd) {
             term_egl(eng);
             break;
         case APP_CMD_WINDOW_RESIZED:
-            diag::log("APP_CMD_WINDOW_RESIZED");
             if (eng->ready && eng->display != EGL_NO_DISPLAY) {
                 eglQuerySurface(eng->display, eng->surface, EGL_WIDTH, &eng->width);
                 eglQuerySurface(eng->display, eng->surface, EGL_HEIGHT, &eng->height);
-                eng->game.resize(eng->width, eng->height);
+                diag::log("APP_CMD_WINDOW_RESIZED (%dx%d)", eng->width, eng->height);
             }
+            break;
+        case APP_CMD_LOST_FOCUS:
+            eng->game.touch_overlay().clear_all();
             break;
         default:
             break;
+    }
+}
+
+void render_frame(EngineState* eng) {
+    if (eng->width <= 0 || eng->height <= 0) return;
+    eglQuerySurface(eng->display, eng->surface, EGL_WIDTH, &eng->width);
+    eglQuerySurface(eng->display, eng->surface, EGL_HEIGHT, &eng->height);
+
+    glViewport(0, 0, eng->width, eng->height);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    const hmbtn::LoadState state = eng->game.state();
+    const bool running = state == hmbtn::LoadState::Running;
+    const bool have_frame = running && eng->game.has_frame();
+    const double now = now_seconds();
+
+    if (have_frame) {
+        eng->video.upload(eng->game.frame());
+        eng->video.render(eng->width, eng->height, eng->game.av_info().aspect_ratio);
+        if (eng->running_since <= 0.0) eng->running_since = now;
+    }
+
+    float splash_alpha = 1.0f;
+    if (running && eng->running_since > 0.0) {
+        const double fade_start = std::max(eng->running_since, eng->splash_start + 1.2);
+        const double fade = (now - fade_start) / 0.6;
+        splash_alpha = static_cast<float>(std::clamp(1.0 - fade, 0.0, 1.0));
+    }
+
+    if (splash_alpha > 0.001f) {
+        eng->credit.render_splash(eng->width, eng->height, splash_alpha);
+        if (state == hmbtn::LoadState::Preparing) {
+            eng->credit.render_loading_bar(eng->width, eng->height, eng->game.progress());
+        } else if (state == hmbtn::LoadState::Prepared) {
+            eng->credit.render_loading_bar(eng->width, eng->height, 1.0f);
+        } else if (state == hmbtn::LoadState::Error) {
+            eng->credit.render_loading_bar(eng->width, eng->height, 1.0f);
+        }
+    }
+
+    if (have_frame) {
+        eng->credit.render_title_watermark(eng->width, eng->height, 0.85f);
+        eng->game.touch_overlay().render(eng->width, eng->height);
     }
 }
 
@@ -190,7 +278,6 @@ void android_main(android_app* state) {
     state->onAppCmd = handle_cmd;
     state->onInputEvent = handle_input;
 
-    bool logged_first_swap = false;
     while (true) {
         int events = 0;
         android_poll_source* source = nullptr;
@@ -202,13 +289,32 @@ void android_main(android_app* state) {
                 return;
             }
         }
-        if (eng->ready) {
-            eng->game.tick_frame();
-            eglSwapBuffers(eng->display, eng->surface);
-            if (!logged_first_swap) {
-                logged_first_swap = true;
-                diag::log("android_main: first eglSwapBuffers completed");
+        if (!eng->ready) continue;
+
+        const double now = now_seconds();
+        const hmbtn::LoadState load_state = eng->game.state();
+        if (load_state == hmbtn::LoadState::Prepared) {
+            // Deferred core load happens on this GL thread, then the first frame.
+            eng->game.tick();
+            eng->next_frame = now;
+        } else if (load_state == hmbtn::LoadState::Running) {
+            if (eng->next_frame <= 0.0) eng->next_frame = now;
+            double fps = eng->game.av_info().fps;
+            if (fps < 1.0) fps = 60.0;
+            const double interval = 1.0 / fps;
+            if (now >= eng->next_frame) {
+                eng->game.tick();
+                eng->next_frame += interval;
+                if (now - eng->next_frame > 0.25) eng->next_frame = now;
             }
+        }
+
+        render_frame(eng.get());
+        eglSwapBuffers(eng->display, eng->surface);
+        if (!eng->logged_first_swap) {
+            eng->logged_first_swap = true;
+            diag::log("android_main: first eglSwapBuffers completed (state=%d)",
+                      static_cast<int>(load_state));
         }
     }
 }

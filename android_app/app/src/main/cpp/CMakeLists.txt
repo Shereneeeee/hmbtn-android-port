@@ -16,19 +16,27 @@ target_include_directories(native_app_glue PUBLIC
     ${ANDROID_NDK}/sources/android/native_app_glue
 )
 
+# PCSX-ReARMed is built by CI and dropped into jniLibs as libretro.so.
+set(RETRO_CORE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libretro.so")
+if(NOT EXISTS "${RETRO_CORE_LIB}")
+    message(FATAL_ERROR
+        "Missing libretro.so at ${RETRO_CORE_LIB}. "
+        "Build PCSX-ReARMed (ndk-build, APP_ABI=${ANDROID_ABI}) and copy the resulting libretro.so there.")
+endif()
+add_library(retro_core SHARED IMPORTED)
+set_target_properties(retro_core PROPERTIES IMPORTED_LOCATION "${RETRO_CORE_LIB}")
+
 add_library(hmbtn_port SHARED
     main.cpp
     ps1_crash_logger.cpp
-    ps1_memory.cpp
-    ps1_gte.cpp
-    ps1_gpu_gles3.cpp
-    ps1_spu_aaudio.cpp
-    ps1_cdrom_assets.cpp
     ps1_pad.cpp
     ps1_touch_overlay.cpp
     ps1_credit_overlay.cpp
-    hmbtn_exe_loader.cpp
+    hmbtn_asset_installer.cpp
     hmbtn_game.cpp
+    retro_core.cpp
+    retro_audio.cpp
+    retro_video.cpp
 )
 
 target_include_directories(hmbtn_port PRIVATE
@@ -42,11 +50,11 @@ target_link_options(hmbtn_port PRIVATE
 
 target_link_libraries(hmbtn_port
     native_app_glue
+    retro_core
     android
     log
     dl
     EGL
     GLESv3
     aaudio
-    mediandk
 )

@@ -20,6 +20,7 @@ public:
 
     void render_splash(int surface_w, int surface_h, float alpha);
     void render_title_watermark(int surface_w, int surface_h, float alpha = 0.85f);
+    void render_loading_bar(int surface_w, int surface_h, float progress);
 
 private:
     GLuint program_ = 0;
@@ -28,13 +29,16 @@ private:
     GLint u_res_loc_ = -1;
     GLint u_tex_loc_ = -1;
     GLint u_alpha_loc_ = -1;
+    GLint u_tint_loc_ = -1;
 
     RgbaTexture splash_tex_{};
     RgbaTexture watermark_tex_{};
+    RgbaTexture white_tex_{};
 
     bool load_rgba_asset(AAssetManager* mgr, const char* path, RgbaTexture& out);
     void draw_quad(const RgbaTexture& tex, int surface_w, int surface_h,
-                   float x, float y, float w, float h, float alpha);
+                   float x, float y, float w, float h, float alpha,
+                   float tint_r = 1.0f, float tint_g = 1.0f, float tint_b = 1.0f);
 };
 
 } // namespace ps1

@@ -1,5 +1,6 @@
 #include "ps1_credit_overlay.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -25,11 +26,12 @@ constexpr const char* kCreditFrag = R"(#version 300 es
 precision mediump float;
 uniform sampler2D uTex;
 uniform float uAlpha;
+uniform vec4 uTint;
 in vec2 vUV;
 out vec4 fragColor;
 void main() {
     vec4 c = texture(uTex, vUV);
-    fragColor = vec4(c.rgb, c.a * uAlpha);
+    fragColor = vec4(c.rgb * uTint.rgb, c.a * uAlpha * uTint.a);
 }
 )";
 
@@ -85,6 +87,7 @@ bool CreditOverlay::init(AAssetManager* mgr) {
     u_res_loc_ = glGetUniformLocation(program_, "uRes");
     u_tex_loc_ = glGetUniformLocation(program_, "uTex");
     u_alpha_loc_ = glGetUniformLocation(program_, "uAlpha");
+    u_tint_loc_ = glGetUniformLocation(program_, "uTint");
 
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
@@ -97,22 +100,36 @@ bool CreditOverlay::init(AAssetManager* mgr) {
 
     const bool ok1 = load_rgba_asset(mgr, "ui/credit_splash.rgba", splash_tex_);
     const bool ok2 = load_rgba_asset(mgr, "ui/credit_watermark.rgba", watermark_tex_);
-    return program_ != 0 && ok1 && ok2;
+
+    const uint8_t white[4] = {255, 255, 255, 255};
+    glGenTextures(1, &white_tex_.tex_id);
+    glBindTexture(GL_TEXTURE_2D, white_tex_.tex_id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    white_tex_.width = white_tex_.height = 1;
+
+    return program_ != 0 && ok1 && ok2 && white_tex_.tex_id != 0;
 }
 
 void CreditOverlay::shutdown() {
     if (splash_tex_.tex_id) glDeleteTextures(1, &splash_tex_.tex_id);
     if (watermark_tex_.tex_id) glDeleteTextures(1, &watermark_tex_.tex_id);
+    if (white_tex_.tex_id) glDeleteTextures(1, &white_tex_.tex_id);
     if (vbo_) glDeleteBuffers(1, &vbo_);
     if (vao_) glDeleteVertexArrays(1, &vao_);
     if (program_) glDeleteProgram(program_);
     splash_tex_ = {};
     watermark_tex_ = {};
+    white_tex_ = {};
     vbo_ = vao_ = program_ = 0;
 }
 
 void CreditOverlay::draw_quad(const RgbaTexture& tex, int surface_w, int surface_h,
-                              float x, float y, float w, float h, float alpha) {
+                              float x, float y, float w, float h, float alpha,
+                              float tint_r, float tint_g, float tint_b) {
     if (!program_ || !tex.tex_id || alpha <= 0.001f) return;
 
     const float verts[24] = {
@@ -131,6 +148,7 @@ void CreditOverlay::draw_quad(const RgbaTexture& tex, int surface_w, int surface
     glUseProgram(program_);
     glUniform2f(u_res_loc_, static_cast<float>(surface_w), static_cast<float>(surface_h));
     glUniform1f(u_alpha_loc_, alpha);
+    glUniform4f(u_tint_loc_, tint_r, tint_g, tint_b, 1.0f);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex.tex_id);
     glUniform1i(u_tex_loc_, 0);
@@ -166,6 +184,24 @@ void CreditOverlay::render_title_watermark(int surface_w, int surface_h, float a
     const float margin_y = fh * 0.025f;
     draw_quad(watermark_tex_, surface_w, surface_h,
               fw - w - margin_x, fh - h - margin_y, w, h, alpha);
+}
+
+void CreditOverlay::render_loading_bar(int surface_w, int surface_h, float progress) {
+    if (!white_tex_.tex_id || surface_w <= 0 || surface_h <= 0) return;
+    const float fw = static_cast<float>(surface_w);
+    const float fh = static_cast<float>(surface_h);
+    const float bar_w = fw * 0.34f;
+    const float bar_h = std::max(4.0f, fh * 0.010f);
+    const float x = (fw - bar_w) * 0.5f;
+    const float y = fh * 0.72f;
+    const float p = std::clamp(progress, 0.0f, 1.0f);
+
+    draw_quad(white_tex_, surface_w, surface_h, x, y, bar_w, bar_h, 0.30f,
+              0.75f, 0.80f, 0.85f);
+    if (p > 0.001f) {
+        draw_quad(white_tex_, surface_w, surface_h, x, y, bar_w * p, bar_h, 0.95f,
+                  0.20f, 0.90f, 0.55f);
+    }
 }
 
 } // namespace ps1

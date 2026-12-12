@@ -109,29 +109,69 @@ Keempat file (`01.XA`, `02.XA`, `03.XA`, `04.XA`) memiliki header sektor XA Mode
 
 ---
 
-## 5. Arsitektur Proyek Android NDK & Kode C++20 (`android_app/`)
+## 5. Arsitektur Proyek Android (PCSX-ReARMed Wrapper)
 
-### Struktur Proyek & Build (`arm64-v8a`)
-- **`android_app/build.gradle` & `android_app/app/build.gradle`**: Konfigurasi Android Gradle Plugin 8.3.2 (`compileSdk 34`, `minSdk 26`, `targetSdk 34`, `abiFilters 'arm64-v8a'`, `-std=c++20 -O3 -march=armv8-a+simd`).
-- **`android_app/app/src/main/AndroidManifest.xml`**: Menggunakan `android.app.NativeActivity` dengan orientasi `sensorLandscape`, fitur OpenGL ES 3.0, dan `libhmbtn_port.so`.
-- **`android_app/app/src/main/cpp/CMakeLists.txt`**: Mengompilasi target C++20 `hmbtn_port` bersama `android_native_app_glue`, menautkan `android`, `log`, `EGL`, `GLESv3`, `aaudio`, dan `mediandk`.
+### Pendekatan
+Aplikasi bukan lagi reimplementasi HLE dari game. `android_app/` sekarang
+merupakan **wrapper libretro mandiri** yang menautkan core open-source
+[PCSX-ReARMed](https://github.com/libretro/pcsx_rearmed) (`arm64-v8a`) dan
+langsung mem-boot `HMBTN-Indonesia.iso` tanpa menu emulator, pemilih BIOS,
+atau penjelajah file.
 
-### Aset Terkonversi (`android_app/app/src/main/assets/`)
-- **`disc/`**: Salinan biner utuh `SYSTEM.CNF`, `SLUS_011.15`, `A_FILE.HDT`, `A_FILE.BIN`, `STR/01.XA`–`04.XA` (menjaga data teks/font patch bahasa Indonesia tetap utuh), serta `disc/lba_map.tsv` untuk resolusi `CdSearchFile`/`CdRead` via `AAssetManager`.
-- **`audio/`**: `soundbank.vab` (ekstrak Chunk 9 `A_FILE.BIN`, 6.006.784 byte) dan `01.wav`–`04.wav` (hasil dekoding 4-bit XA-ADPCM Stereo 37.800 Hz dari `STR/01.XA`–`04.XA`).
-- **`textures/`**: 12 tekstur `icon_00.tim`–`icon_11.tim` beserta versi RGBA8888 `icon_00.png`–`icon_11.png` dari Chunk 16 `A_FILE.BIN`.
+- **Core**: PCSX-ReARMed, commit `739260736b4d6ab22921ffd2391762476199c434`.
+- **BIOS**: HLE (`pcsx_rearmed_bios=HLE`) sehingga tidak memerlukan file BIOS.
+- **ISO**: disalin sekali dari APK `assets/HMBTN-Indonesia.iso` ke penyimpanan
+  internal aplikasi (`files/rom/`), karena core membutuhkan path filesystem
+  nyata (`need_fullpath = true`).
+- **Memory card**: `pcsx_rearmed_memcard1=serial` (file `.mcd` di folder
+  `files/saves/`), slot 2 nonaktif.
+- **Video**: frame RGB565 dari core diunggah ke tekstur GLES3 dan ditampilkan
+  letterbox sesuai aspect ratio yang dilaporkan core.
+- **Audio**: batch int16 stereo 44.1 kHz dari core, diresample linear ke laju
+  output AAudio dan dimainkan lewat ring buffer low-latency.
+- **Input**: tombol sentuh PS1 digambar sebagai vektor (D-Pad, segitiga,
+  lingkaran, silang, kotak, L1/L2/R1/R2, Start, Select) dan dipetakan ke
+  Retropad/libretro. Gamepad fisik juga didukung.
 
-### Modul Layer C++20 (`android_app/app/src/main/cpp/`)
-- **RAM 2MB, VRAM 1MB & GTE (`ps1_memory.hpp/.cpp`, `ps1_gte.hpp/.cpp`)**:
-  - `ps1::MemoryBus`: Mengelola `ram[2MB]`, `scratchpad[1KB]`, dan `vram[1024x512]` (`uint16_t` BGR555) dengan masking alamat PS1 (`addr & 0x1FFFFF`).
-  - `ps1::Gte`: Mengimplementasikan register data/kontrol COP2 serta operasi fixed-point `rtps`, `rtpt`, `nclip`, `avsz3`, `avsz4`, `mvmva`, `ncds`, dan `ncdt` memakai integer 64-bit (`int64_t`) sebelum pergeseran `>> 12`.
-- **Renderer OpenGL ES 3.0 (`ps1_gpu_gles3.hpp/.cpp`)**:
-  - `ps1::GpuGles3`: Tekstur VRAM `GL_R16UI` `1024x512`, penelusuran linked-list Ordering Table (`draw_otag`), parser paket GP0 (`0x20`–`0x3E` segitiga/quad, `0x60`–`0x7F` sprite/persegi), lookup CLUT 4-bit/8-bit/15-bit di fragment shader, serta bit semi-transparansi `STP` dengan 4 mode blending PS1 (`0.5B+0.5F`, `1.0B+1.0F`, `1.0B-1.0F`, `1.0B+0.25F`).
-- **Mixer Audio AAudio (`ps1_spu_aaudio.hpp/.cpp`)**:
-  - `ps1::SpuAAudio`: Mixer perangkat lunak 24-voice PS-ADPCM (`decode_ps_adpcm`) + streaming BGM WAV stereo 37.800 Hz berlatensi rendah lewat `AAudio`.
-- **Kontroler & Overlay Sentuh (`ps1_pad.hpp/.cpp`, `ps1_touch_overlay.hpp/.cpp`)**:
-  - `ps1::PadState` & `ps1::TouchOverlay`: Menggabungkan input gamepad `AInputEvent` dan tombol sentuh transparan multi-touch di layar (D-Pad, Cross, Circle, Square, Triangle, L1/L2, R1/R2, Start, Select) ke bitmask active-low PS1 (`0xFFFF` saat idle).
-- **Loader EXE/Overlay & Runtime Utama (`ps1_cdrom_assets.hpp/.cpp`, `hmbtn_exe_loader.hpp/.cpp`, `hmbtn_game.hpp/.cpp`, `main.cpp`)**:
-  - `hmbtn::ExeLoader`: Memuat header & segmen `PS-X EXE` (`SLUS_011.15` ke `0x80010000`), overlay `A_FILE.BIN` ke RAM PS1, dan aset TIM ke VRAM.
-  - `hmbtn::GameRuntime` & `android_main`: Siklus loop `NativeActivity` + EGL/GLES3 yang memperbarui input pad, GTE, Ordering Table GPU, dan overlay sentuh setiap frame.
+### Struktur Build
+- **`android_app/app/build.gradle`**: AGP 8.3.2, `compileSdk 34`, `minSdk 26`,
+  `abiFilters 'arm64-v8a'`, `noCompress 'iso'`, dan `jniLibs.useLegacyPackaging`.
+- **`android_app/app/src/main/cpp/CMakeLists.txt`**: mengompilasi
+  `libhmbtn_port.so` dan menautkan `libretro.so` sebagai imported library dari
+  `src/main/jniLibs/arm64-v8a/`.
+- **`android_app/app/src/main/jniLibs/arm64-v8a/libretro.so`**: dihasilkan CI
+  dengan `ndk-build ... APP_ABI=arm64-v8a`, tidak disimpan di git.
+- **`android_app/app/src/main/AndroidManifest.xml`**: `NativeActivity`
+  landscape, `extractNativeLibs="true"`.
 
+### Aset
+- **`assets/ui/credit_splash.rgba`**: splash "Ported by ∅neShøt port".
+- **`assets/ui/credit_watermark.rgba`**: watermark "∅neShøt port" di overlay GL.
+- **`assets/HMBTN-Indonesia.iso`**: hasil reassemble dari bagian <100 MB di
+  `android_app/iso_parts/` (diabaikan git), dibuat otomatis oleh CI.
+- Aset HLE lama (`disc/`, `audio/`, `textures/`) sudah dihapus.
+
+### Modul C++20 (`android_app/app/src/main/cpp/`)
+- **`main.cpp`**: siklus `NativeActivity` + EGL/GLES3, splash/loading bar,
+  pacing frame, render video + watermark + kontrol sentuh.
+- **`hmbtn_game.hpp/.cpp`**: `GameRuntime`; menyalin ISO di worker thread,
+  memuat core di GL thread, menjalankan satu frame per `tick()`.
+- **`hmbtn_asset_installer.hpp/.cpp`**: provisioning ISO dari `AAssetManager`
+  ke `files/rom/` dengan progres.
+- **`retro_core.hpp/.cpp`**: frontend libretro minimal (environment callback,
+  video/audio/input trampolines, core options tetap).
+- **`retro_video.hpp/.cpp`**: upload framebuffer RGB565 ke tekstur GLES3 dan
+  gambar letterbox.
+- **`retro_audio.hpp/.cpp`**: sink AAudio + ring buffer + resampler.
+- **`ps1_touch_overlay.hpp/.cpp`**: tombol PS1 vektor multi-touch.
+- **`ps1_credit_overlay.hpp/.cpp`**: splash, loading bar, dan watermark.
+- **`ps1_pad.hpp/.cpp`**: bitmask controller PS1 active-low.
+- **`ps1_crash_logger.hpp/.cpp`**: log file + signal handler untuk diagnosis.
+
+### CI (`.github/workflows/build-apk.yml`)
+1. Checkout repo dan setup JDK 17 + Android SDK/NDK/CMake.
+2. Clone PCSX-ReARMed pada commit yang di-pin dan build `libretro.so`
+   (`APP_ABI=arm64-v8a`, `APP_PLATFORM=android-26`).
+3. Reassemble ISO dari `android_app/iso_parts/` dan verifikasi ukurannya.
+4. Build + sign APK (release bila secret keystore tersedia, jika tidak debug).
+5. Verifikasi simbol native dan isi APK, lalu unggah artifact.

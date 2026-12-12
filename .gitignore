@@ -2,13 +2,16 @@
 *.iso
 *.bin
 *.BIN
-!android_app/app/src/main/assets/disc/A_FILE.BIN.part*
 HMBTN-Indonesia.iso
 game.iso
 extracted/
 
-# Reassembled at CI build time from A_FILE.BIN.part*
-android_app/app/src/main/assets/disc/A_FILE.BIN
+# ISO is stored as split parts in android_app/iso_parts/ and reassembled
+# by CI (or by hand) into app/src/main/assets/HMBTN-Indonesia.iso.
+android_app/app/src/main/assets/HMBTN-Indonesia.iso
+
+# libretro.so is built by CI from the pinned PCSX-ReARMed revision.
+android_app/app/src/main/jniLibs/**/*.so
 
 # Gradle / Android Studio / NDK build outputs
 .gradle/

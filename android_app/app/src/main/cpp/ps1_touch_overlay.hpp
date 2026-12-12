@@ -4,21 +4,47 @@
 #include <GLES3/gl3.h>
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace ps1 {
 
+enum class TouchIcon {
+    Up,
+    Down,
+    Left,
+    Right,
+    Triangle,
+    Circle,
+    Cross,
+    Square,
+    L1,
+    L2,
+    R1,
+    R2,
+    Start,
+    Select,
+};
+
 struct TouchButtonRect {
-    PadButton btn;
-    float cx, cy, radius; // normalized 0..1 screen coords (cx, cy) and radius in Y-fraction
+    PadButton btn = PAD_START;
+    float cx = 0.0f; // center X, normalized to surface width
+    float cy = 0.0f; // center Y, normalized to surface height
+    float rx = 0.0f; // half width in surface-height units
+    float ry = 0.0f; // half height in surface-height units
+    TouchIcon icon = TouchIcon::Start;
     bool pressed = false;
 };
 
-/// Transparent on-screen virtual PlayStation controller (D-Pad, Face, L1/L2, R1/R2, Start, Select).
+/// Virtual PlayStation controller with vector-drawn PS1 glyphs.
+///
+/// Geometry is laid out in height-normalized units and converted to pixels at
+/// render/hit-test time, so buttons stay circular on any landscape aspect.
 class TouchOverlay {
 public:
     bool init();
     void shutdown();
 
+    void set_viewport(int surface_w, int surface_h);
     void handle_pointer_down(int pointer_id, float norm_x, float norm_y);
     void handle_pointer_move(int pointer_id, float norm_x, float norm_y);
     void handle_pointer_up(int pointer_id);
@@ -34,15 +60,39 @@ private:
         float y = 0.0f;
     };
 
-    std::array<TouchButtonRect, 14> buttons_{};
-    std::array<PointerState, 8> pointers_{};
+    static constexpr size_t kButtonCount = 14;
+    std::array<TouchButtonRect, kButtonCount> buttons_{};
+    std::array<PointerState, 10> pointers_{};
+    float aspect_ = 16.0f / 9.0f;
 
     GLuint program_ = 0;
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLint u_res_loc_ = -1;
+    std::vector<float> vertices_;
 
     void recompute_pressed();
+    [[nodiscard]] bool hit_test(const TouchButtonRect& button, float norm_x,
+                                float norm_y) const;
+
+    void add_vertex(float x, float y, float r, float g, float b, float a);
+    void add_quad(float x0, float y0, float x1, float y1, float r, float g, float b,
+                  float a);
+    void add_triangle(float x0, float y0, float x1, float y1, float x2, float y2,
+                      float r, float g, float b, float a);
+    void add_line(float x0, float y0, float x1, float y1, float thickness, float r,
+                  float g, float b, float a);
+    void add_rect_outline(float x0, float y0, float x1, float y1, float thickness,
+                          float r, float g, float b, float a);
+    void add_circle(float cx, float cy, float radius, int segments, float r, float g,
+                    float b, float a);
+    void add_ring(float cx, float cy, float radius, float thickness, int segments,
+                  float r, float g, float b, float a);
+    void add_text(float cx, float cy, float pixel, const char* text, float r, float g,
+                  float b, float a);
+
+    void draw_button(const TouchButtonRect& button, int surface_w, int surface_h,
+                     float px_per_height);
 };
 
 } // namespace ps1

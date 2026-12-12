@@ -46,6 +46,20 @@ android {
     sourceSets {
         main {
             assets.srcDirs = ['src/main/assets']
+            jniLibs.srcDirs = ['src/main/jniLibs']
         }
+    }
+
+    packaging {
+        jniLibs {
+            // libretro.so is a runtime dependency of libhmbtn_port.so; keeping
+            // the libs extracted guarantees the linker can resolve it.
+            useLegacyPackaging = true
+        }
+    }
+
+    androidResources {
+        // The disc image must stay byte-for-byte readable via AAsset_read.
+        noCompress += ['iso']
     }
 }
