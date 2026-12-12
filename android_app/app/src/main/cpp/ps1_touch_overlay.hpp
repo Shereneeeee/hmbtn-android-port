@@ -4,6 +4,7 @@
 #include <GLES3/gl3.h>
 #include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace ps1 {
@@ -53,6 +54,15 @@ public:
     [[nodiscard]] uint16_t pad_mask() const;
     void render(int surface_w, int surface_h);
 
+    /// Draws a centered status line (uppercase, bitmap font). Used for the ISO
+    /// preparation / core loading messages above the splash progress bar.
+    void render_status_line(int surface_w, int surface_h, const std::string& text,
+                            float center_y_frac, float alpha);
+
+    /// Draws a wrapped, boxed message (uppercase, bitmap font) for fatal errors.
+    void render_message(int surface_w, int surface_h, const std::string& text,
+                        float alpha);
+
 private:
     struct PointerState {
         int id = -1;
@@ -93,6 +103,7 @@ private:
 
     void draw_button(const TouchButtonRect& button, int surface_w, int surface_h,
                      float px_per_height);
+    void draw_vertices(int surface_w, int surface_h);
 };
 
 } // namespace ps1

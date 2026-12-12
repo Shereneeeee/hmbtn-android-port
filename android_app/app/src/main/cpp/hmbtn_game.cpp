@@ -1,21 +1,33 @@
 #include "hmbtn_game.hpp"
 
 #include <android/log.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <exception>
 #include <utility>
 
 #include "hmbtn_asset_installer.hpp"
 #include "libretro.h"
+#include "ps1_crash_logger.hpp"
 
 #define LOG_TAG "HMBTN_RUNTIME"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define RLOGI(...) do { LOGI(__VA_ARGS__); diag::log("runtime: " __VA_ARGS__); } while (0)
+#define RLOGE(...) do { LOGE(__VA_ARGS__); diag::log("runtime ERROR: " __VA_ARGS__); } while (0)
 
 namespace hmbtn {
 
 namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double seconds_since(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
 
 bool ensure_dir(const std::string& path) {
     if (path.empty()) return false;
@@ -27,7 +39,7 @@ bool ensure_dir(const std::string& path) {
             if (current.back() == '/') current.pop_back();
             if (current.empty()) continue;
             if (mkdir(current.c_str(), 0770) != 0 && errno != EEXIST) {
-                LOGE("mkdir(%s): %s", current.c_str(), std::strerror(errno));
+                RLOGE("mkdir(%s): %s", current.c_str(), std::strerror(errno));
                 return false;
             }
         }
@@ -44,50 +56,69 @@ GameRuntime::~GameRuntime() {
 bool GameRuntime::start(AAssetManager* mgr, const std::string& internal_dir) {
     if (started_) return false;
     started_ = true;
+    has_frame_ = false;
     state_.store(LoadState::Preparing, std::memory_order_release);
     progress_.store(0.0f, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(error_mutex_);
         error_.clear();
     }
+    RLOGI("start: assetManager=%p internal=%s", mgr, internal_dir.c_str());
     worker_ = std::thread(&GameRuntime::worker_main, this, mgr, internal_dir);
+    RLOGI("start: worker thread launched, state=Preparing");
     return true;
 }
 
 void GameRuntime::stop() {
-    if (worker_.joinable()) worker_.join();
+    RLOGI("stop: requested (state=%d)", static_cast<int>(state_.load()));
+    if (worker_.joinable()) {
+        worker_.join();
+        RLOGI("stop: worker joined");
+    }
     audio_.shutdown();
     core_.unload();
     started_ = false;
     state_.store(LoadState::Idle, std::memory_order_release);
     has_frame_ = false;
+    RLOGI("stop: complete");
 }
 
 void GameRuntime::worker_main(AAssetManager* mgr, std::string internal_dir) {
-    LOGI("worker: start (internal=%s)", internal_dir.c_str());
+    pthread_setname_np(pthread_self(), "hmbtn-iso");
+    const Clock::time_point started = Clock::now();
+    RLOGI("worker: start (internal=%s)", internal_dir.c_str());
 
     const std::string system_dir = internal_dir + "/system";
     const std::string save_dir = internal_dir + "/saves";
-    if (!ensure_dir(system_dir) || !ensure_dir(save_dir)) {
-        set_error("Tidak dapat membuat folder data internal");
-        return;
-    }
 
-    auto install = AssetInstaller::ensure_iso(mgr, internal_dir, &progress_);
-    if (!install.ok) {
-        set_error(install.error);
-        return;
-    }
+    try {
+        if (!ensure_dir(system_dir) || !ensure_dir(save_dir)) {
+            set_error("Tidak dapat membuat folder data internal");
+            return;
+        }
+        RLOGI("worker: system=%s save=%s", system_dir.c_str(), save_dir.c_str());
 
-    {
-        std::lock_guard<std::mutex> lock(path_mutex_);
-        prepared_path_ = install.path;
-        system_dir_ = system_dir;
-        save_dir_ = save_dir;
+        auto install = AssetInstaller::ensure_iso(mgr, internal_dir, &progress_);
+        if (!install.ok) {
+            set_error(install.error);
+            return;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(path_mutex_);
+            prepared_path_ = install.path;
+            system_dir_ = system_dir;
+            save_dir_ = save_dir;
+        }
+        progress_.store(1.0f, std::memory_order_relaxed);
+        state_.store(LoadState::Prepared, std::memory_order_release);
+        RLOGI("worker: ISO ready at %s, state=Prepared (copy took %.1fs)",
+              install.path.c_str(), seconds_since(started));
+    } catch (const std::exception& e) {
+        set_error(std::string("Kesalahan penyiapan ISO: ") + e.what());
+    } catch (...) {
+        set_error("Kesalahan tidak dikenal saat menyiapkan ISO");
     }
-    progress_.store(1.0f, std::memory_order_relaxed);
-    state_.store(LoadState::Prepared, std::memory_order_release);
-    LOGI("worker: ISO ready, waiting for GL thread to load the core");
 }
 
 bool GameRuntime::load_core_locked() {
@@ -105,15 +136,28 @@ bool GameRuntime::load_core_locked() {
         return false;
     }
 
+    const Clock::time_point started = Clock::now();
+    RLOGI("load_core: begin path=%s system=%s save=%s", path.c_str(),
+          system_dir.c_str(), save_dir.c_str());
+
     core_.set_input_callback(&GameRuntime::input_trampoline, this);
+    RLOGI("load_core: calling Core::load (retro_init + retro_load_game)");
     if (!core_.load(path, system_dir, save_dir)) {
         set_error("PCSX-ReARMed gagal memuat HMBTN-Indonesia.iso");
         return false;
     }
+    RLOGI("load_core: core loaded in %.1fs", seconds_since(started));
+
+    const auto& av = core_.av_info();
+    RLOGI("load_core: av %ux%u %.3f fps %.0f Hz aspect=%.3f",
+          av.base_width, av.base_height, av.fps, av.sample_rate, av.aspect_ratio);
 
     audio_.set_status_callback(&GameRuntime::audio_status_trampoline, this);
+    RLOGI("load_core: initializing AAudio at %d Hz", static_cast<int>(av.sample_rate));
     if (!audio_.init(static_cast<int>(core_.av_info().sample_rate))) {
-        LOGI("audio init failed, continuing in silence");
+        RLOGI("load_core: audio init failed, continuing in silence");
+    } else {
+        RLOGI("load_core: audio ready");
     }
     core_.set_audio_callback(
         [](void* user, const int16_t* frames, size_t frame_count) -> size_t {
@@ -122,6 +166,7 @@ bool GameRuntime::load_core_locked() {
             return frame_count;
         },
         this);
+    RLOGI("load_core: done in %.1fs", seconds_since(started));
     return true;
 }
 
@@ -130,7 +175,7 @@ void GameRuntime::tick() {
     if (current == LoadState::Prepared) {
         if (!load_core_locked()) return;
         state_.store(LoadState::Running, std::memory_order_release);
-        LOGI("core running");
+        RLOGI("tick: state=Running, first retro_run");
     } else if (current != LoadState::Running) {
         return;
     }
@@ -141,12 +186,13 @@ void GameRuntime::tick() {
 }
 
 void GameRuntime::set_error(const std::string& message) {
-    LOGE("fatal: %s", message.c_str());
+    RLOGE("fatal: %s", message.c_str());
     {
         std::lock_guard<std::mutex> lock(error_mutex_);
         error_ = message;
     }
     state_.store(LoadState::Error, std::memory_order_release);
+    RLOGE("state=Error");
 }
 
 std::string GameRuntime::error() const {

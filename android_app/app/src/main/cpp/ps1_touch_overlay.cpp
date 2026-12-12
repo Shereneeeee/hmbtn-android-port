@@ -428,17 +428,8 @@ void TouchOverlay::draw_button(const TouchButtonRect& button, int surface_w,
     }
 }
 
-void TouchOverlay::render(int surface_w, int surface_h) {
-    if (!program_ || surface_w <= 0 || surface_h <= 0) return;
-    set_viewport(surface_w, surface_h);
-
-    vertices_.clear();
-    vertices_.reserve(buttons_.size() * 512);
-    const float px_per_height = static_cast<float>(surface_h);
-    for (const auto& button : buttons_) {
-        draw_button(button, surface_w, surface_h, px_per_height);
-    }
-
+void TouchOverlay::draw_vertices(int surface_w, int surface_h) {
+    if (!program_ || vertices_.empty()) return;
     glEnable(GL_BLEND);
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -450,6 +441,91 @@ void TouchOverlay::render(int surface_w, int surface_h) {
                  vertices_.data(), GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices_.size() / 6));
     glBindVertexArray(0);
+}
+
+void TouchOverlay::render(int surface_w, int surface_h) {
+    if (!program_ || surface_w <= 0 || surface_h <= 0) return;
+    set_viewport(surface_w, surface_h);
+
+    vertices_.clear();
+    vertices_.reserve(buttons_.size() * 512);
+    const float px_per_height = static_cast<float>(surface_h);
+    for (const auto& button : buttons_) {
+        draw_button(button, surface_w, surface_h, px_per_height);
+    }
+    draw_vertices(surface_w, surface_h);
+}
+
+void TouchOverlay::render_status_line(int surface_w, int surface_h, const std::string& text,
+                                      float center_y_frac, float alpha) {
+    if (!program_ || surface_w <= 0 || surface_h <= 0 || text.empty()) return;
+    const float pixel = std::clamp(static_cast<float>(surface_h) * 0.0085f, 2.5f, 7.0f);
+    const float cx = static_cast<float>(surface_w) * 0.5f;
+    const float cy = static_cast<float>(surface_h) * center_y_frac;
+    vertices_.clear();
+    add_text(cx + 1.0f, cy + 1.0f, pixel, text.c_str(), 0.0f, 0.0f, 0.0f, alpha * 0.8f);
+    add_text(cx, cy, pixel, text.c_str(), 1.0f, 0.98f, 0.85f, alpha);
+    draw_vertices(surface_w, surface_h);
+}
+
+void TouchOverlay::render_message(int surface_w, int surface_h, const std::string& text,
+                                  float alpha) {
+    if (!program_ || surface_w <= 0 || surface_h <= 0 || text.empty()) return;
+
+    const float pixel = std::clamp(static_cast<float>(surface_h) * 0.006f, 2.0f, 5.5f);
+    const int max_chars = std::max(16, static_cast<int>(
+        static_cast<float>(surface_w) * 0.86f / (6.0f * pixel)));
+    const int max_lines = 8;
+
+    std::vector<std::string> lines;
+    std::string current;
+    std::string word;
+    auto flush_word = [&]() {
+        if (word.empty()) return;
+        if (!current.empty() &&
+            static_cast<int>(current.size() + 1 + word.size()) > max_chars) {
+            lines.push_back(current);
+            current.clear();
+        }
+        if (!current.empty()) current.push_back(' ');
+        current += word;
+        word.clear();
+    };
+    for (char ch : text) {
+        if (ch == ' ' || ch == '\n') {
+            flush_word();
+            if (ch == '\n' && !current.empty()) {
+                lines.push_back(current);
+                current.clear();
+            }
+        } else {
+            word.push_back(ch);
+        }
+        if (static_cast<int>(lines.size()) >= max_lines) break;
+    }
+    flush_word();
+    if (!current.empty() && static_cast<int>(lines.size()) < max_lines) {
+        lines.push_back(current);
+    }
+
+    const float line_h = 9.0f * pixel;
+    const float panel_w = static_cast<float>(surface_w) * 0.94f;
+    const float panel_h = (static_cast<float>(lines.size()) * line_h) + 6.0f * pixel;
+    const float panel_x = (static_cast<float>(surface_w) - panel_w) * 0.5f;
+    const float panel_y = static_cast<float>(surface_h) * 0.30f;
+
+    vertices_.clear();
+    add_quad(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
+             0.0f, 0.0f, 0.0f, 0.78f * alpha);
+    add_rect_outline(panel_x, panel_y, panel_x + panel_w, panel_y + panel_h,
+                     1.5f, 0.95f, 0.55f, 0.20f, alpha);
+
+    const float cx = static_cast<float>(surface_w) * 0.5f;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const float cy = panel_y + 3.0f * pixel + (static_cast<float>(i) + 0.5f) * line_h;
+        add_text(cx, cy, pixel, lines[i].c_str(), 1.0f, 0.82f, 0.40f, alpha);
+    }
+    draw_vertices(surface_w, surface_h);
 }
 
 } // namespace ps1

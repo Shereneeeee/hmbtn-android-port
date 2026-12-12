@@ -1,17 +1,30 @@
 #include "retro_core.hpp"
 
 #include <android/log.h>
+#include <dlfcn.h>
+#include <sys/stat.h>
 
 #include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
 #include "libretro.h"
+#include "ps1_crash_logger.hpp"
 
 #define LOG_TAG "HMBTN_CORE"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) do { __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__); \
+                       diag::log("core: " __VA_ARGS__); } while (0)
+#define LOGW(...) do { __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__); \
+                       diag::log("core WARN: " __VA_ARGS__); } while (0)
+#define LOGE(...) do { __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__); \
+                       diag::log("core ERROR: " __VA_ARGS__); } while (0)
+
+// PCSX-ReARMed defines this only in its own source tree; it is not part of the
+// public libretro header shipped in deps/libretro-common.
+#ifndef RETRO_ENVIRONMENT_SET_SAVE_STATE_DISABLE_UNDO
+#define RETRO_ENVIRONMENT_SET_SAVE_STATE_DISABLE_UNDO 0x800005
+#endif
 
 namespace retro {
 
@@ -100,14 +113,37 @@ bool Core::load(const std::string& rom_path, const std::string& system_dir,
     frame_seen_ = false;
     instance_ = this;
 
-    LOGI("retro_set_environment + retro_init");
+    LOGI("load: begin rom=%s system=%s save=%s", rom_path.c_str(),
+         system_dir.c_str(), save_dir.c_str());
+
+    Dl_info dli{};
+    if (dladdr(reinterpret_cast<void*>(&retro_init), &dli) != 0 && dli.dli_fname) {
+        LOGI("load: libretro.so mapped from %s", dli.dli_fname);
+    } else {
+        LOGW("load: dladdr(retro_init) failed");
+    }
+    void* self = dlopen("libretro.so", RTLD_NOW | RTLD_NOLOAD);
+    if (self) {
+        void* load_sym = dlsym(self, "retro_load_game");
+        void* run_sym = dlsym(self, "retro_run");
+        LOGI("load: dlopen(\"libretro.so\", RTLD_NOLOAD) OK (%p), retro_load_game=%p retro_run=%p",
+             self, load_sym, run_sym);
+        dlclose(self);
+    } else {
+        const char* err = dlerror();
+        LOGE("load: libretro.so not loaded by name (%s)", err ? err : "unknown");
+    }
+
+    LOGI("load: retro_set_environment + retro_init");
     retro_set_environment(&Core::env_trampoline);
     retro_init();
 
     retro_system_info sys{};
     retro_get_system_info(&sys);
-    LOGI("core: %s %s (api %u)", sys.library_name ? sys.library_name : "?",
-         sys.library_version ? sys.library_version : "?", retro_api_version());
+    LOGI("load: core %s %s (api %u, need_fullpath=%d)",
+         sys.library_name ? sys.library_name : "?",
+         sys.library_version ? sys.library_version : "?", retro_api_version(),
+         sys.need_fullpath ? 1 : 0);
 
     retro_set_video_refresh(&Core::video_trampoline);
     retro_set_audio_sample(&Core::audio_sample_trampoline);
@@ -121,21 +157,22 @@ bool Core::load(const std::string& rom_path, const std::string& system_dir,
     info.size = 0;
     info.meta = nullptr;
 
-    LOGI("retro_load_game(%s)", rom_path.c_str());
+    LOGI("load: retro_load_game(%s)", rom_path.c_str());
     if (!retro_load_game(&info)) {
-        LOGE("retro_load_game failed");
+        LOGE("load: retro_load_game FAILED");
         retro_deinit();
         initialized_ = false;
         instance_ = nullptr;
         return false;
     }
+    LOGI("load: retro_load_game OK");
     loaded_ = true;
     initialized_ = true;
 
     retro_system_av_info av{};
     retro_get_system_av_info(&av);
     update_av_info(av);
-    LOGI("Loaded core: %.2f fps, %.0f Hz, %ux%u (aspect %.3f)", av_info_.fps,
+    LOGI("load: %.2f fps, %.0f Hz, %ux%u (aspect %.3f)", av_info_.fps,
          av_info_.sample_rate, av_info_.base_width, av_info_.base_height,
          av_info_.aspect_ratio);
     return true;
@@ -169,8 +206,18 @@ bool Core::environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
             if (!data) return false;
             const auto fmt = *static_cast<const enum retro_pixel_format*>(data);
+            LOGI("env: SET_PIXEL_FORMAT request=%d (RGB565=%d)", static_cast<int>(fmt),
+                 static_cast<int>(RETRO_PIXEL_FORMAT_RGB565));
             return fmt == RETRO_PIXEL_FORMAT_RGB565;
         }
+
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+            // Legacy (v0) variables are enough; PCSX will use SET_VARIABLES.
+            if (data) *static_cast<unsigned*>(data) = 0;
+            return true;
+
+        case RETRO_ENVIRONMENT_SET_SAVE_STATE_DISABLE_UNDO:
+            return true;
 
         case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
             if (data) *static_cast<const char**>(data) = system_dir_.c_str();
@@ -271,8 +318,17 @@ bool Core::environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
             return false;
 
-        default:
+        default: {
+            // Warn once per command: some cores poll an unsupported command
+            // every frame and the crash log fsyncs on every write.
+            static bool warned[256] = {};
+            const unsigned key = cmd & 0xffu;
+            if (!warned[key]) {
+                warned[key] = true;
+                LOGW("env: unhandled command 0x%x", cmd);
+            }
             return false;
+        }
     }
 }
 
@@ -295,6 +351,9 @@ void Core::video_trampoline(const void* data, unsigned width, unsigned height, s
         instance_->frame_.width = width;
         instance_->frame_.height = height;
         instance_->frame_.pitch = pitch;
+        if (!instance_->frame_seen_) {
+            LOGI("video: first frame %ux%u pitch=%zu", width, height, pitch);
+        }
         instance_->frame_seen_ = true;
     }
     if (instance_->video_callback_ && instance_->frame_seen_) {
@@ -330,6 +389,16 @@ void Core::log_trampoline(enum retro_log_level level, const char* fmt, ...) {
     va_start(ap, fmt);
     __android_log_vprint(android_priority(level), LOG_TAG, fmt, ap);
     va_end(ap);
+
+    // Mirror warnings/errors into the on-device crash log so a failure can be
+    // diagnosed without adb/logcat. Per-frame chatter stays out of the file.
+    if (level >= RETRO_LOG_WARN) {
+        char buffer[512];
+        va_start(ap, fmt);
+        std::vsnprintf(buffer, sizeof(buffer), fmt, ap);
+        va_end(ap);
+        diag::log("core[%s]: %s", level == RETRO_LOG_ERROR ? "error" : "warn", buffer);
+    }
 }
 
 } // namespace retro

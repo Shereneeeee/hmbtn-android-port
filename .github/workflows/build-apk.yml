@@ -62,6 +62,8 @@ jobs:
           fi
           test -n "$LIBRETRO_SO"
           echo "Built core: $LIBRETRO_SO"
+          LLVM_NM="$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "$LLVM_NM" -D "$LIBRETRO_SO" | grep -E " T retro_(set_environment|init|load_game|run|unload_game|deinit)$"
           mkdir -p android_app/app/src/main/jniLibs/arm64-v8a
           cp "$LIBRETRO_SO" android_app/app/src/main/jniLibs/arm64-v8a/libretro.so
           ls -lh android_app/app/src/main/jniLibs/arm64-v8a/libretro.so
@@ -70,9 +72,11 @@ jobs:
         run: |
           cat android_app/iso_parts/HMBTN-Indonesia.iso.part* > android_app/app/src/main/assets/HMBTN-Indonesia.iso
           EXPECTED_SIZE=213954384
+          EXPECTED_MD5=16efbfdcd1e5e99429fda33f587f7a78
           ACTUAL_SIZE=$(stat -c %s android_app/app/src/main/assets/HMBTN-Indonesia.iso)
           echo "ISO size: $ACTUAL_SIZE bytes (expected $EXPECTED_SIZE)"
           test "$ACTUAL_SIZE" = "$EXPECTED_SIZE"
+          echo "$EXPECTED_MD5  android_app/app/src/main/assets/HMBTN-Indonesia.iso" | md5sum -c -
           ls -lh android_app/app/src/main/assets/HMBTN-Indonesia.iso
 
       - name: Set up Gradle
@@ -124,7 +128,28 @@ jobs:
           echo "Checking symbols in: $SO_FILE"
           LLVM_NM="$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           "$LLVM_NM" -D "$SO_FILE" | grep -E "ANativeActivity_onCreate|android_main"
-          unzip -l HMBTN-Indonesia.apk | grep -E "libretro.so|HMBTN-Indonesia.iso"
+          unzip -l HMBTN-Indonesia.apk | grep -E "libretro.so|libhmbtn_port.so|HMBTN-Indonesia.iso"
+          python3 - <<'PY'
+          import sys, zipfile
+          apk = zipfile.ZipFile('HMBTN-Indonesia.apk')
+          names = set(apk.namelist())
+          iso_name = 'assets/HMBTN-Indonesia.iso'
+          required = [iso_name, 'lib/arm64-v8a/libretro.so', 'lib/arm64-v8a/libhmbtn_port.so']
+          for name in required:
+              if name not in names:
+                  sys.exit(f'missing from APK: {name}')
+          iso = apk.getinfo(iso_name)
+          print(f'ISO: compress_type={iso.compress_type} size={iso.file_size}')
+          if iso.compress_type != zipfile.ZIP_STORED:
+              sys.exit('ISO must be stored uncompressed so AAsset_read/AAsset_openFileDescriptor work')
+          if iso.file_size != 213954384:
+              sys.exit(f'unexpected ISO size {iso.file_size}')
+          lib = apk.getinfo('lib/arm64-v8a/libretro.so')
+          print(f'libretro.so: compress_type={lib.compress_type} size={lib.file_size}')
+          if lib.file_size < 500000:
+              sys.exit('libretro.so looks too small')
+          print('APK contents OK')
+          PY
 
       - name: Upload HMBTN-Indonesia.apk artifact
         uses: actions/upload-artifact@v4

@@ -10,12 +10,25 @@
 #include <android_native_app_glue.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <memory>
+#include <string>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "HMBTN_MAIN", __VA_ARGS__)
 
 namespace {
+
+const char* state_name(hmbtn::LoadState state) {
+    switch (state) {
+        case hmbtn::LoadState::Idle: return "Idle";
+        case hmbtn::LoadState::Preparing: return "Preparing";
+        case hmbtn::LoadState::Prepared: return "Prepared";
+        case hmbtn::LoadState::Running: return "Running";
+        case hmbtn::LoadState::Error: return "Error";
+    }
+    return "?";
+}
 
 struct EngineState {
     android_app* app = nullptr;
@@ -32,6 +45,12 @@ struct EngineState {
     double running_since = 0.0;
     double next_frame = 0.0;
     bool logged_first_swap = false;
+    hmbtn::LoadState last_state = hmbtn::LoadState::Idle;
+    double last_state_change = 0.0;
+    double last_heartbeat = 0.0;
+    unsigned long long frames_rendered = 0;
+    bool first_frame_logged = false;
+    bool prepared_announced = false;
 };
 
 double now_seconds() {
@@ -111,8 +130,15 @@ bool init_egl(EngineState* eng) {
     eng->splash_start = now_seconds();
     eng->running_since = 0.0;
     eng->next_frame = 0.0;
+    eng->last_state = hmbtn::LoadState::Idle;
+    eng->last_state_change = eng->splash_start;
+    eng->last_heartbeat = eng->splash_start;
+    eng->frames_rendered = 0;
+    eng->first_frame_logged = false;
+    eng->prepared_announced = false;
     if (internal && internal[0]) {
-        eng->game.start(mgr, internal);
+        const bool started = eng->game.start(mgr, internal);
+        diag::log("init_egl: GameRuntime::start=%d", started ? 1 : 0);
     } else {
         diag::log("init_egl: no internal data path, cannot provision ISO");
     }
@@ -236,8 +262,15 @@ void render_frame(EngineState* eng) {
     if (have_frame) {
         eng->video.upload(eng->game.frame());
         eng->video.render(eng->width, eng->height, eng->game.av_info().aspect_ratio);
+        if (!eng->first_frame_logged) {
+            eng->first_frame_logged = true;
+            const auto& frame = eng->game.frame();
+            diag::log("first video frame uploaded: %ux%u pitch=%zu surface=%dx%d",
+                      frame.width, frame.height, frame.pitch, eng->width, eng->height);
+        }
         if (eng->running_since <= 0.0) eng->running_since = now;
     }
+    eng->frames_rendered++;
 
     float splash_alpha = 1.0f;
     if (running && eng->running_since > 0.0) {
@@ -250,10 +283,21 @@ void render_frame(EngineState* eng) {
         eng->credit.render_splash(eng->width, eng->height, splash_alpha);
         if (state == hmbtn::LoadState::Preparing) {
             eng->credit.render_loading_bar(eng->width, eng->height, eng->game.progress());
+            char line[96];
+            const int percent = static_cast<int>(eng->game.progress() * 100.0f);
+            std::snprintf(line, sizeof(line), "MENYIAPKAN ISO %d PERSEN", percent);
+            eng->game.touch_overlay().render_status_line(eng->width, eng->height, line,
+                                                         0.815f, splash_alpha);
         } else if (state == hmbtn::LoadState::Prepared) {
             eng->credit.render_loading_bar(eng->width, eng->height, 1.0f);
+            eng->game.touch_overlay().render_status_line(
+                eng->width, eng->height, "ISO SIAP - MEMUAT CORE PCSX REARMED", 0.815f,
+                splash_alpha);
         } else if (state == hmbtn::LoadState::Error) {
-            eng->credit.render_loading_bar(eng->width, eng->height, 1.0f);
+            const std::string error = eng->game.error();
+            eng->game.touch_overlay().render_message(
+                eng->width, eng->height, error.empty() ? "KESALAHAN TIDAK DIKETAHUI" : error,
+                1.0f);
         }
     }
 
@@ -270,6 +314,12 @@ void android_main(android_app* state) {
     diag::init_logger(ext_path);
     diag::install_signal_handlers();
     diag::log("android_main: entered (externalDataPath=%s)", ext_path ? ext_path : "(null)");
+    if (state && state->activity) {
+        diag::log("android_main: sdk=%d internal=%s assets=%p abi_ptr=%zu",
+                  state->activity->sdkVersion,
+                  state->activity->internalDataPath ? state->activity->internalDataPath : "(null)",
+                  state->activity->assetManager, sizeof(void*));
+    }
 
     auto eng = std::make_unique<EngineState>();
     diag::log("android_main: EngineState allocated on heap (%zu bytes)", sizeof(EngineState));
@@ -293,7 +343,32 @@ void android_main(android_app* state) {
 
         const double now = now_seconds();
         const hmbtn::LoadState load_state = eng->game.state();
+        const float progress = eng->game.progress();
+        if (load_state != eng->last_state) {
+            diag::log("android_main: state %s -> %s (progress=%.1f%%, after %.2fs)",
+                      state_name(eng->last_state), state_name(load_state),
+                      progress * 100.0f, now - eng->last_state_change);
+            eng->last_state = load_state;
+            eng->last_state_change = now;
+        }
+        if (now - eng->last_heartbeat >= 5.0) {
+            eng->last_heartbeat = now;
+            diag::log("android_main: heartbeat state=%s progress=%.1f%% has_frame=%d "
+                      "rendered=%llu",
+                      state_name(load_state), progress * 100.0f,
+                      eng->game.has_frame() ? 1 : 0,
+                      static_cast<unsigned long long>(eng->frames_rendered));
+        }
+
         if (load_state == hmbtn::LoadState::Prepared) {
+            if (!eng->prepared_announced) {
+                // Make the blocking core load visible instead of leaving the
+                // last ISO progress frame on screen without any explanation.
+                eng->prepared_announced = true;
+                diag::log("android_main: ISO ready, drawing load notice before retro_load_game");
+                render_frame(eng.get());
+                eglSwapBuffers(eng->display, eng->surface);
+            }
             // Deferred core load happens on this GL thread, then the first frame.
             eng->game.tick();
             eng->next_frame = now;
@@ -313,8 +388,8 @@ void android_main(android_app* state) {
         eglSwapBuffers(eng->display, eng->surface);
         if (!eng->logged_first_swap) {
             eng->logged_first_swap = true;
-            diag::log("android_main: first eglSwapBuffers completed (state=%d)",
-                      static_cast<int>(load_state));
+            diag::log("android_main: first eglSwapBuffers completed (state=%s)",
+                      state_name(load_state));
         }
     }
 }
