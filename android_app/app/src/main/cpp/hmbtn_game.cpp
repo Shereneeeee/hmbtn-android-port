@@ -31,20 +31,24 @@ double seconds_since(Clock::time_point start) {
 
 bool ensure_dir(const std::string& path) {
     if (path.empty()) return false;
+    struct stat st {};
+    if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return true;
     std::string current;
+    current.reserve(path.size());
     for (size_t i = 0; i < path.size(); ++i) {
         current.push_back(path[i]);
         if (path[i] == '/' || i + 1 == path.size()) {
             if (current == "/") continue;
             if (current.back() == '/') current.pop_back();
             if (current.empty()) continue;
+            if (stat(current.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) continue;
             if (mkdir(current.c_str(), 0770) != 0 && errno != EEXIST) {
-                RLOGE("mkdir(%s): %s", current.c_str(), std::strerror(errno));
+                if (errno == EACCES || errno == EPERM || errno == EROFS) continue;
                 return false;
             }
         }
     }
-    return true;
+    return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 } // namespace

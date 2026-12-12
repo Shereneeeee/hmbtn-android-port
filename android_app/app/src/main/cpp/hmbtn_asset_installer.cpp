@@ -37,6 +37,8 @@ double seconds_since(Clock::time_point start) {
 
 bool make_dirs(const std::string& path) {
     if (path.empty()) return false;
+    struct stat st {};
+    if (stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return true;
     std::string current;
     current.reserve(path.size());
     for (size_t i = 0; i < path.size(); ++i) {
@@ -45,13 +47,14 @@ bool make_dirs(const std::string& path) {
             if (current == "/") continue;
             if (current.back() == '/') current.pop_back();
             if (current.empty()) continue;
+            if (stat(current.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) continue;
             if (mkdir(current.c_str(), 0770) != 0 && errno != EEXIST) {
-                ALOGE("mkdir(%s) failed: %s", current.c_str(), std::strerror(errno));
+                if (errno == EACCES || errno == EPERM || errno == EROFS) continue;
                 return false;
             }
         }
     }
-    return true;
+    return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 bool write_all(int fd, const uint8_t* data, size_t size) {
