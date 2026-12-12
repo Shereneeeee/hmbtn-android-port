@@ -8,7 +8,6 @@
 
 namespace retro {
 
-/// Latest frame produced by the libretro core.
 struct VideoFrame {
     const void* data = nullptr;
     unsigned width = 0;
@@ -16,7 +15,6 @@ struct VideoFrame {
     size_t pitch = 0;
 };
 
-/// Timing/geometry reported by the core.
 struct AvInfo {
     double fps = 60.0;
     double sample_rate = 44100.0;
@@ -25,12 +23,6 @@ struct AvInfo {
     float aspect_ratio = 4.0f / 3.0f;
 };
 
-/// Thin, menu-less libretro frontend around the PCSX-ReARMed core.
-///
-/// The core is linked as `libretro.so` (retro_* exported symbols). This class
-/// only implements the environment callbacks that PCSX-ReARMed needs for a
-/// single, auto-booted disc image. There is deliberately no core menu, BIOS
-/// picker, or content browser.
 class Core {
 public:
     using VideoCallback = void (*)(void* user, const VideoFrame& frame);
@@ -45,19 +37,22 @@ public:
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
 
-    /// Initializes the core and loads `rom_path` directly (no menu).
     bool load(const std::string& rom_path, const std::string& system_dir,
               const std::string& save_dir);
-
-    /// Runs exactly one emulated frame.
     void run();
-
-    /// Unloads the game and deinitializes the core. Safe to call twice.
     void unload();
+
+    bool save_state_file(const std::string& path);
+    bool load_state_file(const std::string& path);
+    bool export_memcard_file(const std::string& path);
+    bool import_external_save(const std::string& src_path, std::string& out_status);
+    bool apply_hmbtn_cheat(int cheat_id, std::string& out_status);
+    bool dump_system_ram(const std::string& dest_path);
 
     [[nodiscard]] bool loaded() const { return loaded_; }
     [[nodiscard]] const VideoFrame& frame() const { return frame_; }
     [[nodiscard]] const AvInfo& av_info() const { return av_info_; }
+    [[nodiscard]] const std::string& save_dir() const { return save_dir_; }
 
     void set_video_callback(VideoCallback fn, void* user) {
         video_callback_ = fn;
@@ -75,7 +70,6 @@ public:
         audio_status_callback_ = fn;
     }
 
-    /// Called by the frontend audio sink to report occupancy to the core.
     void notify_audio_status(bool active, unsigned occupancy, bool underrun_likely) {
         if (audio_status_callback_) {
             audio_status_callback_(active, occupancy, underrun_likely);

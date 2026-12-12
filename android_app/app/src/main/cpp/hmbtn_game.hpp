@@ -51,6 +51,12 @@ public:
     [[nodiscard]] bool has_frame() const { return has_frame_; }
     [[nodiscard]] bool is_started() const { return started_; }
     void set_paused(bool paused);
+    void queue_import_save(const std::string& temp_path);
+    bool quick_save(std::string& out_msg);
+    bool quick_load(std::string& out_msg);
+    bool export_saves(const std::string& ext_dir, std::string& out_mc_path, std::string& out_st_path);
+    bool apply_dev_cheat(int cheat_id, std::string& out_msg);
+    bool dump_ram(const std::string& ext_dir, std::string& out_ram_path);
 
     [[nodiscard]] const retro::VideoFrame& frame() const { return core_.frame(); }
     [[nodiscard]] const retro::AvInfo& av_info() const { return core_.av_info(); }
@@ -85,6 +91,7 @@ private:
     std::string prepared_path_;
     std::string system_dir_;
     std::string save_dir_;
+    std::string pending_import_path_;
     bool started_ = false;
 };
 

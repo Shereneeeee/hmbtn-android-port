@@ -26,18 +26,38 @@ enum class TouchIcon {
     Select,
 };
 
+enum class OverlayAction {
+    None = 0,
+    QuickSave,
+    QuickLoad,
+    ImportSaveFile,
+    ExportSaveFiles,
+    ToggleSpeed2x,
+    CheatMaxGold,
+    CheatMaxStamina,
+    CheatMaxLumber,
+    DumpRam,
+};
+
 struct TouchButtonRect {
     PadButton btn = PAD_START;
-    float cx = 0.0f; // center X, normalized to surface width
-    float cy = 0.0f; // center Y, normalized to surface height
-    float rx = 0.0f; // half width in surface-height units
-    float ry = 0.0f; // half height in surface-height units
+    float cx = 0.0f;
+    float cy = 0.0f;
+    float rx = 0.0f;
+    float ry = 0.0f;
     TouchIcon icon = TouchIcon::Start;
     bool pressed = false;
 };
 
-/// Harvest Moon: Back to Nature themed virtual PS1 controller with left analog
-/// stick, compact precision D-Pad, and rustic wood-and-gold vector graphics.
+struct HudActionRect {
+    OverlayAction action = OverlayAction::None;
+    const char* label = "";
+    float cx = 0.0f;
+    float cy = 0.0f;
+    float rx = 0.0f;
+    float ry = 0.0f;
+};
+
 class TouchOverlay {
 public:
     bool init();
@@ -49,14 +69,18 @@ public:
     void handle_pointer_up(int pointer_id);
     void clear_all();
 
+    [[nodiscard]] OverlayAction poll_action();
+    void set_toast(const std::string& msg, double duration_sec = 2.6);
+    void set_telemetry(double fps, unsigned long long frame_count, bool speed_2x);
+
     [[nodiscard]] uint16_t pad_mask() const;
     [[nodiscard]] uint8_t analog_x() const { return analog_x_; }
     [[nodiscard]] uint8_t analog_y() const { return analog_y_; }
+    [[nodiscard]] bool dev_mode() const { return dev_mode_; }
     void render(int surface_w, int surface_h);
 
     void render_status_line(int surface_w, int surface_h, const std::string& text,
                             float center_y_frac, float alpha);
-
     void render_message(int surface_w, int surface_h, const std::string& text,
                         float alpha);
 
@@ -70,20 +94,33 @@ private:
     static constexpr size_t kButtonCount = 14;
     std::array<TouchButtonRect, kButtonCount> buttons_{};
     std::array<PointerState, 10> pointers_{};
+    std::vector<HudActionRect> active_hud_items_;
     float aspect_ = 16.0f / 9.0f;
 
-    // Virtual Left Analog Stick state (normalized to surface width/height)
+    // Virtual Left Analog Stick state
     int analog_pointer_id_ = -1;
     float analog_home_cx_ = 0.125f;
-    float analog_home_cy_ = 0.73f;
+    float analog_home_cy_ = 0.745f;
     float analog_base_cx_ = 0.125f;
-    float analog_base_cy_ = 0.73f;
-    float analog_radius_h_ = 0.115f; // outer ring radius in height units
-    float analog_norm_dx_ = 0.0f;    // -1.0 .. +1.0
-    float analog_norm_dy_ = 0.0f;    // -1.0 .. +1.0
+    float analog_base_cy_ = 0.745f;
+    float analog_radius_h_ = 0.112f;
+    float analog_norm_dx_ = 0.0f;
+    float analog_norm_dy_ = 0.0f;
     uint8_t analog_x_ = 0x80u;
     uint8_t analog_y_ = 0x80u;
     uint16_t analog_dpad_bits_ = 0u;
+
+    // Save/Load & Developer Mode HUD state
+    bool save_panel_open_ = false;
+    bool dev_mode_ = false;
+    bool dev_panel_open_ = false;
+    bool speed_2x_ = false;
+    double fps_ = 60.0;
+    unsigned long long frame_count_ = 0;
+    OverlayAction pending_action_ = OverlayAction::None;
+
+    std::string toast_text_;
+    double toast_until_ = 0.0;
 
     GLuint program_ = 0;
     GLuint vao_ = 0;
@@ -97,6 +134,9 @@ private:
     [[nodiscard]] bool is_in_analog_zone(float norm_x, float norm_y) const;
     [[nodiscard]] bool hit_test(const TouchButtonRect& button, float norm_x,
                                 float norm_y) const;
+    [[nodiscard]] bool hit_test_box(float cx, float cy, float rx, float ry,
+                                    float norm_x, float norm_y) const;
+    bool try_handle_hud_tap(float norm_x, float norm_y);
 
     void add_vertex(float x, float y, float r, float g, float b, float a);
     void add_quad(float x0, float y0, float x1, float y1, float r, float g, float b,
@@ -118,8 +158,8 @@ private:
 
     void draw_analog_stick(int surface_w, int surface_h);
     void draw_face_medallion(int surface_w, int surface_h);
-    void draw_button(const TouchButtonRect& button, int surface_w, int surface_h,
-                     float px_per_height);
+    void draw_button(const TouchButtonRect& button, int surface_w, int surface_h);
+    void draw_hud_and_panels(int surface_w, int surface_h);
     void draw_vertices(int surface_w, int surface_h);
 };
 

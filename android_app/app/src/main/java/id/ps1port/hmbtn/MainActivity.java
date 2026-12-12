@@ -1,8 +1,10 @@
 package id.ps1port.hmbtn;
 
+import android.app.Activity;
 import android.app.NativeActivity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -12,11 +14,15 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends NativeActivity {
     private static final String TAG = "HMBTN_JAVA";
+    private static final int REQ_PICK_SAVE_FILE = 4107;
+    private static volatile MainActivity sInstance;
 
     static {
         try {
@@ -28,9 +34,32 @@ public class MainActivity extends NativeActivity {
 
     private native void nativeInitLogger(String externalDirPath);
     private native void nativeLogLine(String message);
+    private native void nativeOnSaveFilePicked(String tempFilePath);
+
+    public static void launchSaveFilePicker() {
+        final MainActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                act.startActivityForResult(intent, REQ_PICK_SAVE_FILE);
+            } catch (Throwable t) {
+                Log.e(TAG, "launchSaveFilePicker failed: " + t.getMessage());
+            }
+        });
+    }
+
+    public static void exportFileToDownloads(String sourcePath, String displayName, String mimeType) {
+        final MainActivity act = sInstance;
+        if (act == null || sourcePath == null || sourcePath.isEmpty()) return;
+        new Thread(() -> act.copyFileToMediaStoreDownloads(sourcePath, displayName, mimeType)).start();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        sInstance = this;
         final File extDir = getExternalFilesDir(null);
         final String extPath = (extDir != null) ? extDir.getAbsolutePath() : "";
 
@@ -71,9 +100,38 @@ public class MainActivity extends NativeActivity {
                 new File(extDir, "saves").mkdirs();
                 new File(extDir, "roms").mkdirs();
             }
-            nativeLogLine("Java MainActivity.onCreate: super.onCreate complete (int=" + (intDir != null ? intDir.getAbsolutePath() : "null") + ")");
+            nativeLogLine("Java MainActivity.onCreate: super.onCreate complete");
         } catch (Throwable ignored) {
         }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_SAVE_FILE || resultCode != Activity.RESULT_OK || data == null) {
+            return;
+        }
+        final Uri uri = data.getData();
+        if (uri == null) return;
+
+        new Thread(() -> {
+            try {
+                File outFile = new File(getCacheDir(), "imported_save_payload.bin");
+                try (InputStream is = getContentResolver().openInputStream(uri);
+                     FileOutputStream fos = new FileOutputStream(outFile)) {
+                    if (is == null) return;
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) > 0) {
+                        fos.write(buf, 0, n);
+                    }
+                    fos.flush();
+                }
+                nativeOnSaveFilePicked(outFile.getAbsolutePath());
+            } catch (Throwable t) {
+                Log.e(TAG, "Failed importing save URI: " + t.getMessage());
+            }
+        }).start();
     }
 
     @Override
@@ -82,6 +140,47 @@ public class MainActivity extends NativeActivity {
         final File extDir = getExternalFilesDir(null);
         if (extDir != null) {
             mirrorLogToMediaStoreDownloads(extDir.getAbsolutePath(), null);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (sInstance == this) {
+            sInstance = null;
+        }
+        super.onDestroy();
+    }
+
+    private void copyFileToMediaStoreDownloads(String sourcePath, String displayName, String mimeType) {
+        try {
+            File src = new File(sourcePath);
+            if (!src.exists()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, displayName);
+                values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                resolver.delete(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        MediaStore.Downloads.DISPLAY_NAME + "=?",
+                        new String[]{displayName}
+                );
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) return;
+                try (OutputStream os = resolver.openOutputStream(uri);
+                     FileInputStream fis = new FileInputStream(src)) {
+                    if (os == null) return;
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = fis.read(buf)) > 0) {
+                        os.write(buf, 0, r);
+                    }
+                    os.flush();
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "exportFileToDownloads failed: " + t.getMessage());
         }
     }
 
@@ -96,7 +195,6 @@ public class MainActivity extends NativeActivity {
             values.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
             values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
 
-            // Remove previous copy with same name if possible so it stays fresh
             resolver.delete(
                     MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                     MediaStore.Downloads.DISPLAY_NAME + "=?",

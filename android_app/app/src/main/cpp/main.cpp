@@ -8,6 +8,7 @@
 #include <android/input.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
+#include <jni.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -39,6 +40,10 @@ struct EngineState {
     int height = 720;
     bool ready = false;
     bool paused = false;
+    bool speed_2x = false;
+    double measured_fps = 60.0;
+    double fps_timer = 0.0;
+    unsigned long long fps_frames = 0;
     hmbtn::GameRuntime game;
     retro::VideoRenderer video;
     ps1::CreditOverlay credit;
@@ -333,6 +338,66 @@ void render_frame(EngineState* eng) {
 
 } // namespace
 
+
+namespace {
+hmbtn::GameRuntime* g_active_runtime = nullptr;
+
+void jni_call_open_picker(android_app* app) {
+    if (!app || !app->activity || !app->activity->vm) return;
+    JavaVM* vm = app->activity->vm;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;
+    }
+    jclass cls = env->GetObjectClass(app->activity->clazz);
+    if (cls) {
+        jmethodID mid = env->GetStaticMethodID(cls, "launchSaveFilePicker", "()V");
+        if (mid) env->CallStaticVoidMethod(cls, mid);
+        env->DeleteLocalRef(cls);
+    }
+    if (attached) vm->DetachCurrentThread();
+}
+
+void jni_call_export_download(android_app* app, const std::string& src_path, const char* name) {
+    if (!app || !app->activity || !app->activity->vm || src_path.empty()) return;
+    JavaVM* vm = app->activity->vm;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;
+    }
+    jclass cls = env->GetObjectClass(app->activity->clazz);
+    if (cls) {
+        jmethodID mid = env->GetStaticMethodID(
+            cls, "exportFileToDownloads", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+        if (mid) {
+            jstring jsrc = env->NewStringUTF(src_path.c_str());
+            jstring jname = env->NewStringUTF(name);
+            jstring jmime = env->NewStringUTF("application/octet-stream");
+            env->CallStaticVoidMethod(cls, mid, jsrc, jname, jmime);
+            env->DeleteLocalRef(jsrc);
+            env->DeleteLocalRef(jname);
+            env->DeleteLocalRef(jmime);
+        }
+        env->DeleteLocalRef(cls);
+    }
+    if (attached) vm->DetachCurrentThread();
+}
+} // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_id_ps1port_hmbtn_MainActivity_nativeOnSaveFilePicked(JNIEnv* env, jobject, jstring jpath) {
+    if (!jpath || !g_active_runtime) return;
+    const char* raw = env->GetStringUTFChars(jpath, nullptr);
+    if (raw) {
+        g_active_runtime->queue_import_save(raw);
+        env->ReleaseStringUTFChars(jpath, raw);
+    }
+}
+
 void android_main(android_app* state) {
     const char* ext_path = (state && state->activity) ? state->activity->externalDataPath : nullptr;
     diag::init_logger(ext_path);
@@ -348,6 +413,7 @@ void android_main(android_app* state) {
     auto eng = std::make_unique<EngineState>();
     diag::log("android_main: EngineState allocated on heap (%zu bytes)", sizeof(EngineState));
     eng->app = state;
+    g_active_runtime = &eng->game;
     state->userData = eng.get();
     state->onAppCmd = handle_cmd;
     state->onInputEvent = handle_input;
@@ -359,6 +425,7 @@ void android_main(android_app* state) {
             if (source) source->process(state, source);
             if (state->destroyRequested != 0) {
                 diag::log("android_main: destroyRequested != 0, shutting down");
+                g_active_runtime = nullptr;
                 eng->game.stop();
                 term_egl(eng.get());
                 return;
@@ -398,15 +465,70 @@ void android_main(android_app* state) {
             eng->game.tick();
             eng->next_frame = now;
         } else if (load_state == hmbtn::LoadState::Running && !eng->paused) {
+            // Handle HUD Save/Load & Developer actions
+            const ps1::OverlayAction act = eng->game.touch_overlay().poll_action();
+            if (act != ps1::OverlayAction::None) {
+                std::string msg;
+                if (act == ps1::OverlayAction::QuickSave) {
+                    eng->game.quick_save(msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::QuickLoad) {
+                    eng->game.quick_load(msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::ImportSaveFile) {
+                    eng->game.touch_overlay().set_toast("PILIH FILE .MCR / .SRM / .STATE");
+                    jni_call_open_picker(state);
+                } else if (act == ps1::OverlayAction::ExportSaveFiles) {
+                    std::string mc_p, st_p;
+                    if (eng->game.export_saves(ext_path ? ext_path : "", mc_p, st_p)) {
+                        if (!mc_p.empty()) jni_call_export_download(state, mc_p, "HMBTN_MemoryCard.srm");
+                        if (!st_p.empty()) jni_call_export_download(state, st_p, "HMBTN_QuickState.state");
+                        eng->game.touch_overlay().set_toast("SAVE DIEKSPOR KE DOWNLOADS");
+                    } else {
+                        eng->game.touch_overlay().set_toast("BELUM ADA DATA SAVE");
+                    }
+                } else if (act == ps1::OverlayAction::ToggleSpeed2x) {
+                    eng->speed_2x = !eng->speed_2x;
+                    eng->game.touch_overlay().set_toast(eng->speed_2x ? "SPEED 2X AKTIF" : "SPEED 1X NORMAL");
+                } else if (act == ps1::OverlayAction::CheatMaxGold) {
+                    eng->game.apply_dev_cheat(1, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::CheatMaxStamina) {
+                    eng->game.apply_dev_cheat(2, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::CheatMaxLumber) {
+                    eng->game.apply_dev_cheat(3, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::DumpRam) {
+                    std::string ram_p;
+                    if (eng->game.dump_ram(ext_path ? ext_path : "", ram_p)) {
+                        jni_call_export_download(state, ram_p, "hmbtn_ps1_ram.bin");
+                        eng->game.touch_overlay().set_toast("RAM 2MB DIEKSPOR KE DOWNLOADS");
+                    }
+                }
+            }
+
             if (eng->next_frame <= 0.0) eng->next_frame = now;
             double fps = eng->game.av_info().fps;
             if (fps < 1.0) fps = 60.0;
             const double interval = 1.0 / fps;
             if (now >= eng->next_frame) {
                 eng->game.tick();
+                if (eng->speed_2x) {
+                    eng->game.tick();
+                }
                 eng->next_frame += interval;
                 if (now - eng->next_frame > 0.25) eng->next_frame = now;
             }
+
+            eng->fps_frames++;
+            if (eng->fps_timer <= 0.0) eng->fps_timer = now;
+            if (now - eng->fps_timer >= 0.5) {
+                eng->measured_fps = static_cast<double>(eng->fps_frames) / (now - eng->fps_timer);
+                eng->fps_frames = 0;
+                eng->fps_timer = now;
+            }
+            eng->game.touch_overlay().set_telemetry(eng->measured_fps, eng->frames_rendered, eng->speed_2x);
         }
 
         render_frame(eng.get());
