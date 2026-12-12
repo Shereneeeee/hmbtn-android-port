@@ -16,19 +16,12 @@ namespace hmbtn {
 
 enum class LoadState {
     Idle,
-    Preparing, // copying the ISO out of the APK
-    Prepared,  // ISO ready, core not loaded yet
+    Preparing,
+    Prepared,
     Running,
     Error,
 };
 
-/// Owns the PCSX-ReARMed core and the assets -> internal storage bootstrap.
-///
-/// `start()` returns immediately and copies the bundled ISO on a worker
-/// thread. The libretro core itself is initialized and loaded from the thread
-/// that calls `tick()` (the GL thread), which is also the thread that runs
-/// every frame, as libretro requires. Progress is published through
-/// `progress()` and `state()`.
 class GameRuntime {
 public:
     GameRuntime() = default;
@@ -39,10 +32,6 @@ public:
 
     bool start(AAssetManager* mgr, const std::string& internal_dir);
     void stop();
-
-    /// Advances the emulation by one frame when running. Also performs the
-    /// deferred core load once the ISO copy has finished. Must be called with
-    /// the GL context current.
     void tick();
 
     [[nodiscard]] LoadState state() const { return state_.load(std::memory_order_acquire); }
@@ -51,12 +40,7 @@ public:
     [[nodiscard]] bool has_frame() const { return has_frame_; }
     [[nodiscard]] bool is_started() const { return started_; }
     void set_paused(bool paused);
-    void queue_import_save(const std::string& temp_path);
-    bool quick_save(std::string& out_msg);
-    bool quick_load(std::string& out_msg);
-    bool export_saves(const std::string& ext_dir, std::string& out_mc_path, std::string& out_st_path);
-    bool apply_dev_cheat(int cheat_id, std::string& out_msg);
-    bool dump_ram(const std::string& ext_dir, std::string& out_ram_path);
+
     void queue_import_save(const std::string& temp_path);
     bool quick_save(std::string& out_msg);
     bool quick_load(std::string& out_msg);
@@ -76,7 +60,7 @@ private:
     bool load_core_locked();
 
     static int16_t input_trampoline(void* user, unsigned port, unsigned device,
-                                    unsigned index, unsigned id);
+                        unsigned index, unsigned id);
     static void audio_status_trampoline(void* user, bool active, unsigned occupancy,
                                         bool underrun_likely);
 
@@ -97,7 +81,6 @@ private:
     std::string prepared_path_;
     std::string system_dir_;
     std::string save_dir_;
-    std::string pending_import_path_;
     std::string pending_import_path_;
     bool started_ = false;
 };
