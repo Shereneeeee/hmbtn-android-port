@@ -230,6 +230,19 @@ void GameRuntime::tick() {
         touch_.set_toast(msg, 3.2);
     }
 
+    std::string import_path;
+    {
+        std::lock_guard<std::mutex> lock(path_mutex_);
+        if (!pending_import_path_.empty()) {
+            import_path.swap(pending_import_path_);
+        }
+    }
+    if (!import_path.empty()) {
+        std::string msg;
+        core_.import_external_save(import_path, msg);
+        touch_.set_toast(msg, 3.2);
+    }
+
     pad_.set_touch_mask(touch_.pad_mask());
     pad_.set_analog_left(touch_.analog_x(), touch_.analog_y());
     core_.run();
@@ -296,6 +309,73 @@ void GameRuntime::audio_status_trampoline(void* user, bool active, unsigned occu
                                            bool underrun_likely) {
     auto* self = static_cast<GameRuntime*>(user);
     self->core_.notify_audio_status(active, occupancy, underrun_likely);
+}
+
+
+void GameRuntime::queue_import_save(const std::string& temp_path) {
+    std::lock_guard<std::mutex> lock(path_mutex_);
+    pending_import_path_ = temp_path;
+}
+
+bool GameRuntime::quick_save(std::string& out_msg) {
+    std::string sdir;
+    {
+        std::lock_guard<std::mutex> lock(path_mutex_);
+        sdir = save_dir_;
+    }
+    if (sdir.empty() || !core_.save_state_file(sdir + "/quicksave.state")) {
+        out_msg = "GAGAL MENYIMPAN STATE";
+        return false;
+    }
+    out_msg = "QUICK SAVE TERSIMPAN";
+    return true;
+}
+
+bool GameRuntime::quick_load(std::string& out_msg) {
+    std::string sdir;
+    {
+        std::lock_guard<std::mutex> lock(path_mutex_);
+        sdir = save_dir_;
+    }
+    if (sdir.empty() || !core_.load_state_file(sdir + "/quicksave.state")) {
+        out_msg = "BELUM ADA QUICK SAVE";
+        return false;
+    }
+    out_msg = "QUICK SAVE DIMUAT";
+    return true;
+}
+
+bool GameRuntime::export_saves(const std::string& ext_dir, std::string& out_mc_path, std::string& out_st_path) {
+    std::string sdir;
+    {
+        std::lock_guard<std::mutex> lock(path_mutex_);
+        sdir = save_dir_;
+    }
+    if (sdir.empty() || ext_dir.empty()) return false;
+    out_mc_path = ext_dir + "/HMBTN_MemoryCard.srm";
+    out_st_path = ext_dir + "/HMBTN_QuickState.state";
+    const bool mc_ok = core_.export_memcard_file(out_mc_path);
+    // Copy state if exists
+    std::ifstream in(sdir + "/quicksave.state", std::ios::binary);
+    bool st_ok = false;
+    if (in.is_open()) {
+        std::ofstream out(out_st_path, std::ios::binary | std::ios::trunc);
+        out << in.rdbuf();
+        st_ok = out.good();
+    }
+    if (!st_ok) out_st_path.clear();
+    if (!mc_ok) out_mc_path.clear();
+    return mc_ok || st_ok;
+}
+
+bool GameRuntime::apply_dev_cheat(int cheat_id, std::string& out_msg) {
+    return core_.apply_hmbtn_cheat(cheat_id, out_msg);
+}
+
+bool GameRuntime::dump_ram(const std::string& ext_dir, std::string& out_ram_path) {
+    if (ext_dir.empty()) return false;
+    out_ram_path = ext_dir + "/hmbtn_ps1_ram.bin";
+    return core_.dump_system_ram(out_ram_path);
 }
 
 
