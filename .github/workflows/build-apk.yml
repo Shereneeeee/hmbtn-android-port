@@ -78,6 +78,14 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose HMBTN-Indonesia.apk
           ls -lh HMBTN-Indonesia.apk
 
+      - name: Verify ANativeActivity_onCreate symbol in libhmbtn_port.so
+        working-directory: android_app
+        run: |
+          SO_FILE=$(find app/build/intermediates -name "libhmbtn_port.so" | head -n 1)
+          echo "Checking symbols in: $SO_FILE"
+          LLVM_NM="$ANDROID_HOME/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "$LLVM_NM" -D "$SO_FILE" | grep -E "ANativeActivity_onCreate|android_main"
+
       - name: Upload HMBTN-Indonesia.apk artifact
         uses: actions/upload-artifact@v4
         with:

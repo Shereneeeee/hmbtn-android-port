@@ -36,6 +36,10 @@ target_include_directories(hmbtn_port PRIVATE
     ${ANDROID_NDK}/sources/android/native_app_glue
 )
 
+target_link_options(hmbtn_port PRIVATE
+    "SHELL:-Wl,-u,ANativeActivity_onCreate"
+)
+
 target_link_libraries(hmbtn_port
     native_app_glue
     android
