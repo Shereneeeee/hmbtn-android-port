@@ -93,6 +93,7 @@ const Glyph kGlyphs[] = {
     {'.', {0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100}},
     {':', {0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000}},
     {'!', {0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100}},
+    {'%', {0b11001, 0b11010, 0b00100, 0b01000, 0b10110, 0b00110, 0b00000}},
     {'-', {0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000}},
     {'+', {0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000}},
     {'/', {0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000}},
@@ -176,10 +177,11 @@ void TouchOverlay::set_toast(const std::string& msg, double duration_sec) {
     toast_until_ = mono_seconds() + duration_sec;
 }
 
-void TouchOverlay::set_telemetry(double fps, unsigned long long frame_count, bool speed_2x) {
+void TouchOverlay::set_telemetry(double fps, unsigned long long frame_count, int speed_mult, bool freeze_time) {
     fps_ = fps;
     frame_count_ = frame_count;
-    speed_2x_ = speed_2x;
+    speed_mult_ = speed_mult;
+    freeze_time_ = freeze_time;
 }
 
 bool TouchOverlay::is_in_analog_zone(float norm_x, float norm_y) const {
@@ -247,7 +249,6 @@ bool TouchOverlay::hit_test_box(float cx, float cy, float rx, float ry,
 }
 
 bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
-    // Modal Warning Confirmation Dialog before loading a save file
     if (pending_confirm_action_ != OverlayAction::None) {
         if (hit_test_box(0.39f, 0.56f, 0.12f, 0.038f, norm_x, norm_y)) {
             pending_confirm_action_ = OverlayAction::None;
@@ -259,7 +260,6 @@ bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
             pending_confirm_action_ = OverlayAction::None;
             return true;
         }
-        // Absorb all touches while warning modal is active
         return true;
     }
 
@@ -282,7 +282,6 @@ bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
         return true;
     }
 
-    // Top utility bar: SAVE & LOAD (DEV plaque only appears when secret dev_mode_ is unlocked)
     constexpr float top_y = 0.052f;
     constexpr float top_rx = 0.068f;
     constexpr float top_ry = 0.032f;
@@ -304,7 +303,13 @@ bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
         return true;
     }
 
-    // Drawer items when Save Panel or Dev Panel is open
+    // Tap telemetry bar to quickly open/close DEV panel
+    if (dev_mode_ && hit_test_box(0.50f, 0.112f, 0.44f, 0.022f, norm_x, norm_y)) {
+        dev_panel_open_ = !dev_panel_open_;
+        if (dev_panel_open_) save_panel_open_ = false;
+        return true;
+    }
+
     if (save_panel_open_ || dev_panel_open_) {
         for (const auto& item : active_hud_items_) {
             if (hit_test_box(item.cx, item.cy, item.rx, item.ry, norm_x, norm_y)) {
@@ -317,6 +322,7 @@ bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
                 if (item.action == OverlayAction::QuickLoad ||
                     item.action == OverlayAction::ImportSaveFile) {
                     save_panel_open_ = false;
+                    dev_panel_open_ = false;
                     pending_confirm_action_ = item.action;
                     return true;
                 }
@@ -327,7 +333,7 @@ bool TouchOverlay::try_handle_hud_tap(float norm_x, float norm_y) {
                 return true;
             }
         }
-        if (hit_test_box(0.50f, 0.37f, 0.32f, 0.25f, norm_x, norm_y)) {
+        if (hit_test_box(0.50f, 0.42f, 0.56f, 0.28f, norm_x, norm_y)) {
             return true;
         }
         save_panel_open_ = false;
@@ -759,7 +765,6 @@ void TouchOverlay::draw_hud_and_panels(int surface_w, int surface_h) {
     const float border_t = std::max(1.8f, fh * 0.004f);
     const float pixel = std::clamp(fh * 0.0056f, 2.0f, 5.2f);
 
-    // Top utility wood plaques: SAVE & LOAD (DEV only drawn when secret dev_mode_ is active)
     struct TopBtn { float cx; const char* lbl; bool active; };
     TopBtn top_btns[3];
     int btn_count = 2;
@@ -793,43 +798,58 @@ void TouchOverlay::draw_hud_and_panels(int surface_w, int surface_h) {
     // Live Developer Telemetry Bar when DEV mode is active
     if (dev_mode_) {
         char telem[96];
-        std::snprintf(telem, sizeof(telem), "DEV FPS:%.0f FR:%llu LX:%d LY:%d %s",
-                      fps_, frame_count_, static_cast<int>(analog_x_),
-                      static_cast<int>(analog_y_), speed_2x_ ? "2X" : "1X");
+        std::snprintf(telem, sizeof(telem), "DEV FPS:%.0f FR:%llu %dX %s",
+                      fps_, frame_count_, speed_mult_,
+                      freeze_time_ ? "TIME:LOCK" : "TIME:NORM");
         const float ty = 0.112f * fh;
         const float t_pix = std::clamp(fh * 0.0048f, 1.8f, 4.5f);
         add_quad(fw * 0.24f, ty - t_pix * 5.5f, fw * 0.76f, ty + t_pix * 5.5f,
-                 0.06f, 0.04f, 0.02f, 0.72f);
+                 0.06f, 0.04f, 0.02f, 0.74f);
         add_text(fw * 0.50f, ty, t_pix, telem, 0.45f, 1.00f, 0.55f, 0.96f);
     }
 
-    // Interactive Wooden Drawer for LOAD/SAVE FILE or DEVELOPER TOOLS
+    // Interactive Wooden Drawer for LOAD/SAVE FILE or 2-Column DEVELOPER TOOLS
     active_hud_items_.clear();
+    static char speed_lbl[24];
+    std::snprintf(speed_lbl, sizeof(speed_lbl), "SPEED: %dX", speed_mult_);
+    const char* time_lbl = freeze_time_ ? "WAKTU: FREEZE" : "WAKTU: NORMAL";
+
     if (save_panel_open_) {
         active_hud_items_ = {
-            {OverlayAction::QuickLoad,       "MUAT QUICK SAVE STATE",        0.50f, 0.23f, 0.28f, 0.036f},
-            {OverlayAction::ImportSaveFile,  "IMPORT SAVE (.MCR/.SRM/.STATE)",0.50f, 0.33f, 0.28f, 0.036f},
-            {OverlayAction::ExportSaveFiles, "EXPORT SAVE KE DOWNLOADS",      0.50f, 0.43f, 0.28f, 0.036f},
+            {OverlayAction::QuickLoad,       "MUAT QUICK SAVE STATE",         0.50f, 0.23f, 0.28f, 0.036f},
+            {OverlayAction::ImportSaveFile,  "IMPORT SAVE (.MCR/.SRM/.STATE)", 0.50f, 0.33f, 0.28f, 0.036f},
+            {OverlayAction::ExportSaveFiles, "EXPORT SAVE KE DOWNLOADS",       0.50f, 0.43f, 0.28f, 0.036f},
         };
     } else if (dev_panel_open_) {
+        constexpr float col_l = 0.365f;
+        constexpr float col_r = 0.635f;
+        constexpr float col_rx = 0.215f;
+        constexpr float col_ry = 0.029f;
         active_hud_items_ = {
-            {OverlayAction::ToggleSpeed2x,   speed_2x_ ? "SPEED: 2X (AKTIF)" : "SPEED: 1X NORMAL", 0.50f, 0.215f, 0.28f, 0.031f},
-            {OverlayAction::CheatMaxGold,    "GOLD 9.999.999 G",             0.50f, 0.290f, 0.28f, 0.031f},
-            {OverlayAction::CheatMaxStamina, "STAMINA PENUH + SEGAR",        0.50f, 0.365f, 0.28f, 0.031f},
-            {OverlayAction::CheatMaxLumber,  "KAYU BANGUNAN 999",            0.50f, 0.440f, 0.28f, 0.031f},
-            {OverlayAction::DumpRam,         "DUMP RAM PS1 KE DOWNLOADS",    0.50f, 0.515f, 0.28f, 0.031f},
-            {OverlayAction::HideDevMode,     "SEMBUNYIKAN DEV MODE",         0.50f, 0.590f, 0.28f, 0.031f},
+            {OverlayAction::CycleSpeed,        speed_lbl,            col_l, 0.205f, col_rx, col_ry},
+            {OverlayAction::ToggleFreezeTime,  time_lbl,             col_r, 0.205f, col_rx, col_ry},
+            {OverlayAction::QuickSave,         "DEV QUICK SAVE",     col_l, 0.278f, col_rx, col_ry},
+            {OverlayAction::QuickLoad,         "DEV QUICK LOAD",     col_r, 0.278f, col_rx, col_ry},
+            {OverlayAction::CheatMaxGold,      "GOLD 9.999.999 G",   col_l, 0.351f, col_rx, col_ry},
+            {OverlayAction::CheatMaxStamina,   "STAMINA + 10 BERRY", col_r, 0.351f, col_rx, col_ry},
+            {OverlayAction::CheatMaxLumber,    "KAYU BANGUNAN 999",  col_l, 0.424f, col_rx, col_ry},
+            {OverlayAction::CheatMaxTools,     "TOOLS EXP 400%",     col_r, 0.424f, col_rx, col_ry},
+            {OverlayAction::CheatSunnyWeather, "CUACA BESOK CERAH",  col_l, 0.497f, col_rx, col_ry},
+            {OverlayAction::CheatMaxHearts,    "MAX HATI GADIS",     col_r, 0.497f, col_rx, col_ry},
+            {OverlayAction::RepairMemcard,     "REPAIR MEMCARD 1",   col_l, 0.570f, col_rx, col_ry},
+            {OverlayAction::DumpRam,           "DUMP RAM PS1",       col_r, 0.570f, col_rx, col_ry},
+            {OverlayAction::HideDevMode,       "SEMBUNYIKAN DEV",    0.50f, 0.643f, 0.24f,  col_ry},
         };
     }
 
     if (!active_hud_items_.empty()) {
-        const float px0 = fw * 0.24f;
-        const float px1 = fw * 0.76f;
+        const float px0 = fw * 0.215f;
+        const float px1 = fw * 0.785f;
         const float py0 = fh * 0.155f;
-        const float py1 = save_panel_open_ ? fh * 0.50f : fh * 0.650f;
+        const float py1 = save_panel_open_ ? fh * 0.50f : fh * 0.692f;
         add_wood_plaque(px0, py0, px1, py1, border_t * 1.2f, false, 0.94f);
 
-        const float item_pix = std::clamp(fh * 0.0052f, 1.8f, 4.8f);
+        const float item_pix = std::clamp(fh * (save_panel_open_ ? 0.0052f : 0.0044f), 1.6f, 4.5f);
         for (const auto& item : active_hud_items_) {
             const float ix = item.cx * fw;
             const float iy = item.cy * fh;
@@ -857,7 +877,6 @@ void TouchOverlay::draw_hud_and_panels(int surface_w, int surface_h) {
         add_text(fw * 0.50f, fh * 0.440f, body_pix,  "DISIMPAN AKAN TERTIMPA DAN", 1.00f, 0.95f, 0.80f, 1.0f);
         add_text(fw * 0.50f, fh * 0.485f, body_pix,  "LANGSUNG MASUK KE SAVE GAME.", 1.00f, 0.95f, 0.80f, 1.0f);
 
-        // Cancel button (left) & Confirm button (right)
         const float btn_y = fh * 0.56f;
         const float btn_rx = fh * 0.12f;
         const float btn_ry = fh * 0.038f;
@@ -903,7 +922,7 @@ void TouchOverlay::render(int surface_w, int surface_h) {
     set_viewport(surface_w, surface_h);
 
     vertices_.clear();
-    vertices_.reserve(buttons_.size() * 640 + 4096);
+    vertices_.reserve(buttons_.size() * 640 + 6144);
     draw_face_medallion(surface_w, surface_h);
     draw_analog_stick(surface_w, surface_h);
     for (const auto& button : buttons_) {

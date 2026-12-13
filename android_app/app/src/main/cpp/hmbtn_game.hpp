@@ -40,8 +40,13 @@ public:
     [[nodiscard]] bool has_frame() const { return has_frame_; }
     [[nodiscard]] bool is_started() const { return started_; }
     [[nodiscard]] bool is_auto_continuing() const { return auto_continue_frames_ > 0; }
+    [[nodiscard]] int speed_multiplier() const { return speed_mult_; }
+    [[nodiscard]] bool is_time_frozen() const { return freeze_time_; }
     void set_paused(bool paused);
 
+    int cycle_speed();
+    bool toggle_freeze_time();
+    bool repair_memcard(std::string& out_msg);
     void queue_import_save(const std::string& temp_path);
     bool quick_save(std::string& out_msg);
     bool quick_load(std::string& out_msg);
@@ -85,6 +90,8 @@ private:
     std::string save_dir_;
     std::string pending_import_path_;
     int auto_continue_frames_ = 0;
+    int speed_mult_ = 1;
+    bool freeze_time_ = false;
     bool started_ = false;
 };
 

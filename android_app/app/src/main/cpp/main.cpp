@@ -40,7 +40,6 @@ struct EngineState {
     int height = 720;
     bool ready = false;
     bool paused = false;
-    bool speed_2x = false;
     double measured_fps = 60.0;
     double fps_timer = 0.0;
     unsigned long long fps_frames = 0;
@@ -477,6 +476,98 @@ void android_main(android_app* state) {
                 eng->prepared_announced = true;
                 diag::log("android_main: ISO ready, drawing load notice before retro_load_game");
                 render_frame(eng.get());
+                eglSwapBuffers(eng->display, eng->surface);
+            }
+            // Deferred core load happens on this GL thread, then the first frame.
+            eng->game.tick();
+            eng->next_frame = now;
+        } else if (load_state == hmbtn::LoadState::Running && !eng->paused) {
+            // Handle HUD Save/Load & Developer actions
+            const ps1::OverlayAction act = eng->game.touch_overlay().poll_action();
+            if (act != ps1::OverlayAction::None) {
+                std::string msg;
+                if (act == ps1::OverlayAction::QuickSave) {
+                    eng->game.quick_save(msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::QuickLoad) {
+                    eng->game.quick_load(msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::ImportSaveFile) {
+                    eng->game.touch_overlay().set_toast("PILIH FILE .MCR / .SRM / .STATE");
+                    jni_call_open_picker(state);
+                } else if (act == ps1::OverlayAction::ExportSaveFiles) {
+                    std::string mc_p, st_p;
+                    if (eng->game.export_saves((state && state->activity && state->activity->externalDataPath) ? state->activity->externalDataPath : "", mc_p, st_p)) {
+                        if (!mc_p.empty()) jni_call_export_download(state, mc_p, "HMBTN_MemoryCard.srm");
+                        if (!st_p.empty()) jni_call_export_download(state, st_p, "HMBTN_QuickState.state");
+                        eng->game.touch_overlay().set_toast("SAVE DIEKSPOR KE DOWNLOADS");
+                    } else {
+                        eng->game.touch_overlay().set_toast("BELUM ADA DATA SAVE");
+                    }
+                } else if (act == ps1::OverlayAction::CycleSpeed) {
+                    const int sp = eng->game.cycle_speed();
+                    char sp_msg[32];
+                    std::snprintf(sp_msg, sizeof(sp_msg), "SPEED %dX AKTIF", sp);
+                    eng->game.touch_overlay().set_toast(sp_msg);
+                } else if (act == ps1::OverlayAction::ToggleFreezeTime) {
+                    const bool frozen = eng->game.toggle_freeze_time();
+                    eng->game.touch_overlay().set_toast(frozen ? "DEV: WAKTU DIKUNCI (08:00)" : "DEV: WAKTU BERJALAN NORMAL");
+                } else if (act == ps1::OverlayAction::CheatMaxGold) {
+                    eng->game.apply_dev_cheat(1, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::CheatMaxStamina) {
+                    eng->game.apply_dev_cheat(2, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::CheatMaxLumber) {
+                    eng->game.apply_dev_cheat(3, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::CheatMaxTools) {
+                    eng->game.apply_dev_cheat(4, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::CheatSunnyWeather) {
+                    eng->game.apply_dev_cheat(5, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::CheatMaxHearts) {
+                    eng->game.apply_dev_cheat(6, msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::RepairMemcard) {
+                    eng->game.repair_memcard(msg);
+                    eng->game.touch_overlay().set_toast(msg);
+                } else if (act == ps1::OverlayAction::DumpRam) {
+                    std::string ram_p;
+                    if (eng->game.dump_ram((state && state->activity && state->activity->externalDataPath) ? state->activity->externalDataPath : "", ram_p)) {
+                        jni_call_export_download(state, ram_p, "hmbtn_ps1_ram.bin");
+                        eng->game.touch_overlay().set_toast("RAM 2MB DIEKSPOR KE DOWNLOADS");
+                    }
+                }
+            }
+
+            if (eng->next_frame <= 0.0) eng->next_frame = now;
+            double fps = eng->game.av_info().fps;
+            if (fps < 1.0) fps = 60.0;
+            const double interval = 1.0 / fps;
+            if (now >= eng->next_frame) {
+                const int ticks = eng->game.is_auto_continuing() ? 4 : eng->game.speed_multiplier();
+                for (int t = 0; t < ticks; ++t) {
+                    eng->game.tick();
+                }
+                eng->next_frame += interval;
+                if (now - eng->next_frame > 0.25) eng->next_frame = now;
+            }
+
+            eng->fps_frames++;
+            if (eng->fps_timer <= 0.0) eng->fps_timer = now;
+            if (now - eng->fps_timer >= 0.5) {
+                eng->measured_fps = static_cast<double>(eng->fps_frames) / (now - eng->fps_timer);
+                eng->fps_frames = 0;
+                eng->fps_timer = now;
+            }
+            eng->game.touch_overlay().set_telemetry(
+                eng->measured_fps, eng->frames_rendered,
+                eng->game.speed_multiplier(), eng->game.is_time_frozen());
+        }
+
+        render_frame(eng.get());
                 eglSwapBuffers(eng->display, eng->surface);
             }
             // Deferred core load happens on this GL thread, then the first frame.

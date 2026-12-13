@@ -59,7 +59,7 @@ const DefaultVariable kDefaultVariables[] = {
     {"pcsx_rearmed_scale_hires", "enabled"},
     {"pcsx_rearmed_fractional_framerate", "auto"},
     {"pcsx_rearmed_alt_flip", "auto"},
-    {"pcsx_rearmed_spu_thread", "enabled"},
+    {"pcsx_rearmed_spu_thread", "disabled"},
     {"pcsx_rearmed_spu_reverb", "enabled"},
     {"pcsx_rearmed_spu_interpolation", "gaussian"},
     {"pcsx_rearmed_drc", "enabled"},
@@ -75,7 +75,7 @@ const DefaultVariable kDefaultVariables[] = {
     {"pcsx_rearmed_show_overscan", "disabled"},
     {"pcsx_rearmed_noxadecoding", "disabled"},
     {"pcsx_rearmed_nocdaudio", "disabled"},
-    {"pcsx_rearmed_gpu_thread_rendering", "auto"},
+    {"pcsx_rearmed_gpu_thread_rendering", "disabled"},
 };
 
 bool lookup_default_variable(const char* key, const char** value) {
@@ -170,6 +170,7 @@ bool Core::load(const std::string& rom_path, const std::string& system_dir,
     LOGI("load: retro_load_game OK");
     loaded_ = true;
     initialized_ = true;
+    ensure_memcard_formatted();
 
     retro_system_av_info av{};
     retro_get_system_av_info(&av);
@@ -181,6 +182,112 @@ bool Core::load(const std::string& rom_path, const std::string& system_dir,
 }
 
 
+namespace {
+
+uint64_t fnv1a_64(const uint8_t* data, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint64_t>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+void format_ps1_memcard_128k(uint8_t* mc, bool preserve_existing) {
+    // Frame 0: Header standar PS1 Memory Card ("MC")
+    std::memset(mc, 0x00, 0x80u);
+    mc[0] = 'M';
+    mc[1] = 'C';
+    mc[0x7F] = 0x0E;
+
+    // Frame 1..15: Directory entries (15 blok @ 8KB)
+    for (int b = 1; b <= 15; ++b) {
+        uint8_t* dir = mc + static_cast<size_t>(b) * 0x80u;
+        const bool valid_used = preserve_existing &&
+            (dir[0] == 0x51u || dir[0] == 0x52u || dir[0] == 0x53u);
+        if (valid_used) {
+            uint8_t xsum = 0;
+            for (size_t i = 0; i < 0x7Fu; ++i) xsum ^= dir[i];
+            dir[0x7F] = xsum;
+        } else {
+            std::memset(dir, 0x00, 0x80u);
+            dir[0] = 0xA0u;
+            dir[8] = 0xFFu;
+            dir[9] = 0xFFu;
+            dir[0x7F] = 0xA0u;
+        }
+    }
+
+    // Frame 16..35: Broken sector list (standar kartu terformat kosong)
+    for (int f = 16; f < 36; ++f) {
+        uint8_t* sec = mc + static_cast<size_t>(f) * 0x80u;
+        std::memset(sec, 0x00, 0x80u);
+        sec[0] = 0xFFu; sec[1] = 0xFFu; sec[2] = 0xFFu; sec[3] = 0xFFu;
+        sec[8] = 0xFFu; sec[9] = 0xFFu;
+    }
+}
+
+} // namespace
+
+void Core::ensure_memcard_formatted() {
+    if (!loaded_) return;
+    auto* mem = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+    const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    if (!mem || sz < 131072u) return;
+
+    // Cek file .srm yang sudah tersimpan di disk terlebih dahulu
+    const std::string primary_srm = save_dir_ + "/HMBTN-Indonesia.srm";
+    std::ifstream in(primary_srm, std::ios::binary | std::ios::ate);
+    if (in.is_open() && in.tellg() >= 131072) {
+        in.seekg(0, std::ios::beg);
+        in.read(reinterpret_cast<char*>(mem), 131072);
+    }
+
+    if (mem[0] != 'M' || mem[1] != 'C' || mem[0x7F] != 0x0E) {
+        format_ps1_memcard_128k(mem, false);
+        LOGI("ensure_memcard_formatted: initialized fresh formatted PS1 Memory Card 1");
+    } else {
+        format_ps1_memcard_128k(mem, true);
+    }
+    sync_memcard_to_disk(true);
+}
+
+void Core::sync_memcard_to_disk(bool force) {
+    if (!loaded_ || save_dir_.empty()) return;
+    const auto* mem = static_cast<const uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+    const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    if (!mem || sz < 131072u) return;
+
+    const uint64_t h = fnv1a_64(mem, 131072u);
+    if (!force && h == last_mc_hash_) return;
+    last_mc_hash_ = h;
+
+    const char* targets[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
+    for (const char* rel : targets) {
+        std::ofstream out(save_dir_ + rel, std::ios::binary | std::ios::trunc);
+        if (out.is_open()) {
+            out.write(reinterpret_cast<const char*>(mem), 131072);
+        }
+    }
+}
+
+bool Core::repair_memcard(std::string& out_status) {
+    if (!loaded_) {
+        out_status = "CORE BELUM AKTIF";
+        return false;
+    }
+    auto* mem = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+    const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    if (!mem || sz < 131072u) {
+        out_status = "MEMORY CARD TIDAK TERSEDIA";
+        return false;
+    }
+    format_ps1_memcard_128k(mem, true);
+    sync_memcard_to_disk(true);
+    out_status = "MC1 TERFORMAT & SIAP SAVE!";
+    return true;
+}
+
 bool Core::reset_core() {
     if (!loaded_) return false;
     retro_reset();
@@ -189,6 +296,7 @@ bool Core::reset_core() {
 
 bool Core::save_state_file(const std::string& path) {
     if (!loaded_) return false;
+    sync_memcard_to_disk(true);
     const size_t sz = retro_serialize_size();
     if (sz == 0) return false;
     std::vector<uint8_t> buf(sz);
@@ -208,11 +316,14 @@ bool Core::load_state_file(const std::string& path) {
     in.seekg(0, std::ios::beg);
     std::vector<uint8_t> buf(static_cast<size_t>(len));
     if (!in.read(reinterpret_cast<char*>(buf.data()), len)) return false;
-    return retro_unserialize(buf.data(), buf.size());
+    const bool ok = retro_unserialize(buf.data(), buf.size());
+    if (ok) ensure_memcard_formatted();
+    return ok;
 }
 
 bool Core::export_memcard_file(const std::string& path) {
     if (!loaded_) return false;
+    sync_memcard_to_disk(true);
     void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
     const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (mem && sz > 0) {
@@ -220,15 +331,6 @@ bool Core::export_memcard_file(const std::string& path) {
         if (!out.is_open()) return false;
         out.write(static_cast<const char*>(mem), static_cast<std::streamsize>(sz));
         return out.good();
-    }
-    const char* candidates[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
-    for (const char* rel : candidates) {
-        std::ifstream in(save_dir_ + rel, std::ios::binary);
-        if (in.is_open()) {
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            out << in.rdbuf();
-            return out.good();
-        }
     }
     return false;
 }
@@ -261,14 +363,12 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
         return false;
     }
 
-    // Normalisasi header directory PS1 agar save EU (BESLES-02777) / region lain terbaca di SLUS-01115
     auto normalize_mc_region = [](uint8_t* mc_128k) -> int {
         int active_blocks = 0;
         for (int b = 1; b <= 15; ++b) {
             uint8_t* dir = mc_128k + static_cast<size_t>(b) * 0x80u;
             if (dir[0] == 0x51u) {
                 active_blocks++;
-                // Patch prefix 12-byte game ID menjadi BASLUS-01115 jika berbeda (mis. BESLES-02777)
                 if (std::memcmp(dir + 0x0Au, "BASLUS-01115", 12) != 0) {
                     std::memcpy(dir + 0x0Au, "BASLUS-01115", 12);
                     if (dir[0x16u] == 0) {
@@ -287,25 +387,14 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
     auto apply_memcard_and_reboot = [&](const uint8_t* raw_mc_128k) -> int {
         std::vector<uint8_t> mc(raw_mc_128k, raw_mc_128k + 131072u);
         const int blocks = normalize_mc_region(mc.data());
+        format_ps1_memcard_128k(mc.data(), true);
 
-        const char* targets[] = {
-            "/HMBTN-Indonesia.srm",
-            "/SLUS-01115.mcd",
-            "/SLUS_011.15.mcd",
-            "/pcsx-card1.mcd",
-            "/card1.mcd"
-        };
-        for (const char* rel : targets) {
-            std::ofstream out(save_dir_ + rel, std::ios::binary | std::ios::trunc);
-            if (out.is_open()) {
-                out.write(reinterpret_cast<const char*>(mc.data()), 131072);
-            }
-        }
         void* mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
         const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
         if (mem && sz >= 131072u) {
             std::memcpy(mem, mc.data(), 131072u);
         }
+        sync_memcard_to_disk(true);
         retro_reset();
         mem = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
         if (mem && sz >= 131072u) {
@@ -316,11 +405,7 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
 
     auto inject_single_block_to_mc = [&](const uint8_t* dir_128, const uint8_t* block_8k) -> int {
         std::vector<uint8_t> mc(131072u, 0x00u);
-        mc[0] = 'M'; mc[1] = 'C'; mc[0x7F] = 0x0E;
-        for (int b = 1; b <= 15; ++b) {
-            size_t d = static_cast<size_t>(b) * 0x80u;
-            mc[d] = 0xA0; mc[d + 8] = 0xFF; mc[d + 9] = 0xFF; mc[d + 0x7F] = 0xA0;
-        }
+        format_ps1_memcard_128k(mc.data(), false);
         if (dir_128) {
             std::memcpy(mc.data() + 0x0080u, dir_128, 128u);
         } else {
@@ -334,7 +419,6 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
         return apply_memcard_and_reboot(mc.data());
     };
 
-    // 1. Full PS1 Memory Card image (.mcr / .srm / .mcd / .sav / .gme / .vmp)
     if (buf.size() >= 131072u && buf.size() <= 140000u) {
         const size_t offset = buf.size() - 131072u;
         const int blocks = apply_memcard_and_reboot(buf.data() + offset);
@@ -348,7 +432,6 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
         return true;
     }
 
-    // 2. Single-block PS1 Save (.mcs = 8320B, .psv, atau raw 8192B SC block)
     if (buf.size() >= 8320u && buf.size() <= 9216u &&
         buf[128] == 'S' && buf[129] == 'C') {
         inject_single_block_to_mc(buf.data(), buf.data() + 128u);
@@ -368,7 +451,6 @@ bool Core::import_external_save(const std::string& src_path, std::string& out_st
         }
     }
 
-    // 3. Libretro / PCSX-ReARMed Save State file (.state) -> langsung masuk ke gameplay
     if (retro_unserialize(buf.data(), buf.size())) {
         std::ofstream out(save_dir_ + "/quicksave.state", std::ios::binary | std::ios::trunc);
         if (out.is_open()) {
@@ -410,12 +492,37 @@ bool Core::apply_hmbtn_cheat(int cheat_id, std::string& out_status) {
         return true;
     } else if (cheat_id == 2) {
         write16(0x071A12, 0x03E7);
+        ram[0x071A14] = 0x0Au;
         write16(0x071A16, 0x0000);
-        out_status = "DEV: STAMINA PENUH & SEGAR";
+        out_status = "DEV: STAMINA PENUH + 10 BERRY";
         return true;
     } else if (cheat_id == 3) {
         write16(0x070D38, 0x03E7);
-        out_status = "DEV: KAYU 999 AKTIF";
+        out_status = "DEV: KAYU BANGUNAN 999 AKTIF";
+        return true;
+    } else if (cheat_id == 4) {
+        write16(0x071A20, 0xFFFF);
+        write16(0x071A22, 0xFFFF);
+        write16(0x071A24, 0xFFFF);
+        write16(0x071A26, 0xFFFF);
+        write16(0x071A28, 0xFFFF);
+        out_status = "DEV: EXP SEMUA ALAT 400%";
+        return true;
+    } else if (cheat_id == 5) {
+        ram[0x070D02] = 0x00u;
+        out_status = "DEV: CUACA BESOK CERAH";
+        return true;
+    } else if (cheat_id == 6) {
+        write16(0x0786B4, 0xFFFF);
+        write16(0x078A98, 0xFFFF);
+        write16(0x0767A0, 0xFFFF);
+        write16(0x076EC0, 0xFFFF);
+        write16(0x0772A4, 0xFFFF);
+        out_status = "DEV: MAX HATI SEMUA GADIS";
+        return true;
+    } else if (cheat_id == 7) {
+        ram[0x070CF8] = 0x08u;
+        ram[0x070CFA] = 0x00u;
         return true;
     }
     out_status = "CHEAT TIDAK DIKENAL";
@@ -436,6 +543,10 @@ bool Core::dump_system_ram(const std::string& dest_path) {
 void Core::run() {
     if (!loaded_) return;
     retro_run();
+    if (++mc_sync_counter_ >= 60u) {
+        mc_sync_counter_ = 0;
+        sync_memcard_to_disk(false);
+    }
 }
 
 void Core::unload() {

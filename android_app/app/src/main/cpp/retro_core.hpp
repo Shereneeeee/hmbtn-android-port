@@ -43,6 +43,8 @@ public:
     void unload();
     bool reset_core();
 
+    void sync_memcard_to_disk(bool force = false);
+    bool repair_memcard(std::string& out_status);
     bool save_state_file(const std::string& path);
     bool load_state_file(const std::string& path);
     bool export_memcard_file(const std::string& path);
@@ -92,6 +94,7 @@ private:
 
     bool environment(unsigned cmd, void* data);
     void update_av_info(const struct retro_system_av_info& info);
+    void ensure_memcard_formatted();
 
     std::string system_dir_;
     std::string save_dir_;
@@ -101,6 +104,8 @@ private:
     bool loaded_ = false;
     bool initialized_ = false;
     bool frame_seen_ = false;
+    uint64_t last_mc_hash_ = 0;
+    unsigned mc_sync_counter_ = 0;
 
     VideoCallback video_callback_ = nullptr;
     void* video_user_ = nullptr;

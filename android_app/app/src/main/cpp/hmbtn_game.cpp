@@ -97,6 +97,7 @@ void GameRuntime::set_paused(bool paused) {
     if (paused) {
         RLOGI("set_paused: true (state=%d)", static_cast<int>(st));
         if (st == LoadState::Running) {
+            core_.sync_memcard_to_disk(true);
             audio_.shutdown();
         }
     } else {
@@ -274,6 +275,10 @@ void GameRuntime::tick() {
     }
 
     const uint16_t auto_mask = compute_auto_continue_mask();
+    if (freeze_time_) {
+        std::string ignored;
+        core_.apply_hmbtn_cheat(7, ignored);
+    }
     pad_.set_touch_mask(touch_.pad_mask() & auto_mask);
     pad_.set_analog_left(touch_.analog_x(), touch_.analog_y());
     core_.run();
@@ -342,6 +347,20 @@ void GameRuntime::audio_status_trampoline(void* user, bool active, unsigned occu
     self->core_.notify_audio_status(active, occupancy, underrun_likely);
 }
 
+
+int GameRuntime::cycle_speed() {
+    speed_mult_ = (speed_mult_ >= 4) ? 1 : (speed_mult_ + 1);
+    return speed_mult_;
+}
+
+bool GameRuntime::toggle_freeze_time() {
+    freeze_time_ = !freeze_time_;
+    return freeze_time_;
+}
+
+bool GameRuntime::repair_memcard(std::string& out_msg) {
+    return core_.repair_memcard(out_msg);
+}
 
 void GameRuntime::queue_import_save(const std::string& temp_path) {
     std::lock_guard<std::mutex> lock(path_mutex_);

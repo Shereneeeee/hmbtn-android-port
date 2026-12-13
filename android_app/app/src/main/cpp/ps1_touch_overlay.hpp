@@ -32,10 +32,15 @@ enum class OverlayAction {
     QuickLoad,
     ImportSaveFile,
     ExportSaveFiles,
-    ToggleSpeed2x,
+    CycleSpeed,
+    ToggleFreezeTime,
     CheatMaxGold,
     CheatMaxStamina,
     CheatMaxLumber,
+    CheatMaxTools,
+    CheatSunnyWeather,
+    CheatMaxHearts,
+    RepairMemcard,
     DumpRam,
     HideDevMode,
 };
@@ -72,7 +77,7 @@ public:
 
     [[nodiscard]] OverlayAction poll_action();
     void set_toast(const std::string& msg, double duration_sec = 2.6);
-    void set_telemetry(double fps, unsigned long long frame_count, bool speed_2x);
+    void set_telemetry(double fps, unsigned long long frame_count, int speed_mult, bool freeze_time);
 
     [[nodiscard]] uint16_t pad_mask() const;
     [[nodiscard]] uint8_t analog_x() const { return analog_x_; }
@@ -116,7 +121,8 @@ private:
     int watermark_tap_count_ = 0;
     double watermark_first_tap_ = 0.0;
     bool dev_panel_open_ = false;
-    bool speed_2x_ = false;
+    int speed_mult_ = 1;
+    bool freeze_time_ = false;
     double fps_ = 60.0;
     unsigned long long frame_count_ = 0;
     OverlayAction pending_action_ = OverlayAction::None;
