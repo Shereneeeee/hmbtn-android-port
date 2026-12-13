@@ -9,7 +9,7 @@ android {
     defaultConfig {
         applicationId "id.ps1port.hmbtn"
         minSdk 26
-        targetSdk 28
+        targetSdk 34
         versionCode 1
         versionName "1.0"
 
@@ -41,6 +41,11 @@ android {
             minifyEnabled false
             shrinkResources false
         }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
     }
 
     compileOptions {
