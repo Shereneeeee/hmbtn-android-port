@@ -101,11 +101,20 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           BUILD_TOOLS="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}"
+          if [ ! -f app/hmbtn-release.jks ]; then
+            keytool -genkeypair -v \
+              -keystore app/hmbtn-release.jks \
+              -alias hmbtn_release \
+              -keyalg RSA -keysize 2048 -validity 9125 \
+              -storepass hmbtn2026release \
+              -keypass hmbtn2026release \
+              -dname "CN=OneShot Port, OU=HMBTN Indonesia, O=OneShot, L=Jambi, C=ID"
+          fi
+          ./gradlew assembleRelease --no-daemon
+          SIGNED_APK="app/build/outputs/apk/release/app-release.apk"
           if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
             echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > release.keystore
-            ./gradlew assembleRelease --no-daemon
-            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-            "$BUILD_TOOLS/zipalign" -p -f -v 4 "$UNSIGNED_APK" app-release-aligned.apk
+            "$BUILD_TOOLS/zipalign" -p -f -v 4 "$SIGNED_APK" app-release-aligned.apk
             "$BUILD_TOOLS/apksigner" sign \
               --ks release.keystore \
               --ks-key-alias "$RELEASE_KEY_ALIAS" \
@@ -115,13 +124,7 @@ jobs:
               app-release-aligned.apk
             rm -f release.keystore app-release-aligned.apk
           else
-                    run: |
-          KS_PATH="app/hmbtn-release.jks"; [ -d android_app/app ] && KS_PATH="android_app/app/hmbtn-release.jks"
-            if [ ! -f "$KS_PATH" ]; then
-              keytool -genkeypair -v -keystore "$KS_PATH" -alias hmbtn_release -keyalg RSA -keysize 2048 -validity 9125 -storepass hmbtn2026release -keypass hmbtn2026release -dname "CN=OneShot Port, OU=HMBTN Indonesia, O=OneShot, L=Jambi, C=ID"
-          fi
-          ./gradlew assembleRelease --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk HMBTN-Indonesia.apk
+            cp "$SIGNED_APK" HMBTN-Indonesia.apk
           fi
           "$BUILD_TOOLS/apksigner" verify --verbose HMBTN-Indonesia.apk
           ls -lh HMBTN-Indonesia.apk

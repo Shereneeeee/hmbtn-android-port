@@ -25,17 +25,21 @@ android {
         }
     }
 
-        signingConfigs {
+    signingConfigs {
+        release {
+            storeFile file("hmbtn-release.jks")
+            storePassword "hmbtn2026release"
+            keyAlias "hmbtn_release"
+            keyPassword "hmbtn2026release"
+        }
+    }
+
+    buildTypes {
         release {
             signingConfig signingConfigs.release
             debuggable false
             minifyEnabled false
             shrinkResources false
-        }
-    }
-    buildTypes {
-        release {
-            minifyEnabled false
         }
     }
 
