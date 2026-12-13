@@ -116,8 +116,9 @@ jobs:
             rm -f release.keystore app-release-aligned.apk
           else
                     run: |
-          if [ ! -f android_app/app/hmbtn-release.jks ]; then
-            keytool -genkeypair -v -keystore android_app/app/hmbtn-release.jks -alias hmbtn_release -keyalg RSA -keysize 2048 -validity 9125 -storepass hmbtn2026release -keypass hmbtn2026release -dname "CN=OneShot Port, OU=HMBTN Indonesia, O=OneShot, L=Jambi, C=ID"
+          KS_PATH="app/hmbtn-release.jks"; [ -d android_app/app ] && KS_PATH="android_app/app/hmbtn-release.jks"
+            if [ ! -f "$KS_PATH" ]; then
+              keytool -genkeypair -v -keystore "$KS_PATH" -alias hmbtn_release -keyalg RSA -keysize 2048 -validity 9125 -storepass hmbtn2026release -keypass hmbtn2026release -dname "CN=OneShot Port, OU=HMBTN Indonesia, O=OneShot, L=Jambi, C=ID"
           fi
           ./gradlew assembleRelease --no-daemon
             cp app/build/outputs/apk/release/app-release.apk HMBTN-Indonesia.apk
