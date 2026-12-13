@@ -11,6 +11,9 @@ env:
   NDK_VERSION: 26.1.10909125
   BUILD_TOOLS_VERSION: 34.0.0
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -165,3 +168,13 @@ jobs:
           name: HMBTN-Indonesia-APK
           path: android_app/HMBTN-Indonesia.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.5"
+          gh release delete "$TAG" -y 2>/dev/null || true
+          gh release create "$TAG" android_app/HMBTN-Indonesia.apk \
+            --title "Harvest Moon: Back to Nature (ID) $TAG" \
+            --notes "Ikon aplikasi khusus Harvest Moon (Turnip), targetSdk 34, dan Release APK bertanda tangan resmi."
