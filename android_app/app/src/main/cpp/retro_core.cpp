@@ -235,19 +235,25 @@ void Core::ensure_memcard_formatted() {
     const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (!mem || sz < 131072u) return;
 
-    // Cek file .srm yang sudah tersimpan di disk terlebih dahulu
-    const std::string primary_srm = save_dir_ + "/HMBTN-Indonesia.srm";
-    std::ifstream in(primary_srm, std::ios::binary | std::ios::ate);
-    if (in.is_open() && in.tellg() >= 131072) {
-        in.seekg(0, std::ios::beg);
-        in.read(reinterpret_cast<char*>(mem), 131072);
+    // Coba muat dari .srm atau fallback .mcd yang valid (>= 128 KB)
+    const char* candidates[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
+    bool loaded_from_disk = false;
+    for (const char* rel : candidates) {
+        std::ifstream in(save_dir_ + rel, std::ios::binary | std::ios::ate);
+        if (in.is_open() && in.tellg() >= 131072) {
+            in.seekg(0, std::ios::beg);
+            in.read(reinterpret_cast<char*>(mem), 131072);
+            if (in.gcount() == 131072 && mem[0] == 'M' && mem[1] == 'C' && mem[0x7F] == 0x0E) {
+                loaded_from_disk = true;
+                LOGI("ensure_memcard_formatted: loaded valid MC1 from %s", rel);
+                break;
+            }
+        }
     }
 
-    if (mem[0] != 'M' || mem[1] != 'C' || mem[0x7F] != 0x0E) {
+    if (!loaded_from_disk && (mem[0] != 'M' || mem[1] != 'C' || mem[0x7F] != 0x0E)) {
         format_ps1_memcard_128k(mem, false);
         LOGI("ensure_memcard_formatted: initialized fresh formatted PS1 Memory Card 1");
-    } else {
-        format_ps1_memcard_128k(mem, true);
     }
     sync_memcard_to_disk(true);
 }
@@ -264,9 +270,15 @@ void Core::sync_memcard_to_disk(bool force) {
 
     const char* targets[] = {"/HMBTN-Indonesia.srm", "/pcsx-card1.mcd", "/card1.mcd"};
     for (const char* rel : targets) {
-        std::ofstream out(save_dir_ + rel, std::ios::binary | std::ios::trunc);
+        const std::string dst = save_dir_ + rel;
+        const std::string tmp = dst + ".tmp";
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (out.is_open()) {
             out.write(reinterpret_cast<const char*>(mem), 131072);
+            out.flush();
+            const bool ok = out.good();
+            out.close();
+            if (ok) std::rename(tmp.c_str(), dst.c_str());
         }
     }
 }
